@@ -1,0 +1,9 @@
+module.exports = {
+  TICKET_TYPES: ["VIP", "GENERAL"],
+  PAYMENT_METHODS: ["UPI", "CARD", "NET_BANKING", "SANDBOX"],
+  STATUS: ["PENDING", "CONFIRMED", "FAILED"],
+  PAYMENT_SUB_METHODS: {
+    UPI: ["GPAY", "PHONEPE", "PAYTM"],
+    CARD: ["VISA", "MASTERCARD", "RUPAY"],
+  },
+};
