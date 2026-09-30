@@ -5,6 +5,7 @@ const {
   Event,
   EventTicket,
   User,
+  Payment,
   sequelize,
 } = require("../models");
 
@@ -234,7 +235,7 @@ async function createOrder(req, res, next) {
 /**
  * GET /api/orders
  *
- * Returns orders.
+ * Returns all orders.
  *
  * This endpoint should eventually be admin-only.
  * Authentication is required by the route.
@@ -268,7 +269,7 @@ async function getAllOrders(req, res, next) {
         },
 
         {
-          model: require("../models").Payment,
+          model: Payment,
           as: "payments",
           attributes: [
             "id",
@@ -343,7 +344,7 @@ async function getUserBookings(req, res, next) {
         },
 
         {
-          model: require("../models").Payment,
+          model: Payment,
           as: "payments",
           attributes: [
             "id",
@@ -379,8 +380,121 @@ async function getUserBookings(req, res, next) {
 }
 
 
+/**
+ * GET /api/orders/bookings/:orderId
+ *
+ * Returns one booking belonging to the authenticated user.
+ *
+ * IMPORTANT:
+ * The authenticated user's ID is taken from req.user.id.
+ * The client cannot choose which customer owns the booking.
+ *
+ * Security rule:
+ *
+ * order.id = requested orderId
+ * AND
+ * order.customer_id = authenticated user ID
+ *
+ * Therefore a user cannot access another user's booking
+ * by changing the orderId.
+ */
+async function getUserBookingById(req, res, next) {
+  try {
+    const customer_id = req.user?.id;
+    const { orderId } = req.params;
+
+    if (!customer_id) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
+    if (!orderId) {
+      return res.status(400).json({
+        success: false,
+        message: "Order ID is required",
+      });
+    }
+
+    const parsedOrderId = Number(orderId);
+
+    if (!Number.isInteger(parsedOrderId) || parsedOrderId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid order ID",
+      });
+    }
+
+    const booking = await Order.findOne({
+      where: {
+        id: parsedOrderId,
+        customer_id,
+      },
+
+      include: [
+        {
+          model: Event,
+          as: "event",
+          attributes: [
+            "id",
+            "title",
+            "description",
+            "start_time",
+            "end_time",
+            "venue_name",
+            "address",
+            "price",
+            "currency",
+          ],
+        },
+
+        {
+          model: Payment,
+          as: "payments",
+          attributes: [
+            "id",
+            "amount",
+            "currency",
+            "payment_method",
+            "payment_sub_method",
+            "status",
+            "gateway_payment_id",
+            "transaction_id",
+            "created_at",
+          ],
+          separate: true,
+          order: [["id", "DESC"]],
+        },
+      ],
+    });
+
+    if (!booking) {
+      return res.status(404).json({
+        success: false,
+        message: "Booking not found",
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: "Booking fetched successfully",
+      data: booking,
+    });
+  } catch (error) {
+    console.error("Get User Booking By ID Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Error fetching booking",
+    });
+  }
+}
+
+
 module.exports = {
   createOrder,
   getAllOrders,
   getUserBookings,
+  getUserBookingById,
 };

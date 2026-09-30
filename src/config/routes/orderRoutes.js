@@ -45,5 +45,10 @@ router.get(
   orderController.getUserBookings
 );
 
+router.get(
+  "/bookings/:orderId",
+  authMiddleware,
+  orderController.getUserBookingById
+);
 
 module.exports = router;
