@@ -16,7 +16,7 @@ const {
   fetchRazorpayPayment,
   fetchRazorpayOrder,
   razorpayKeyId,
-} = require("../services/razorpayService");
+} = require("../../services/razorpayService");
 
 
 /**
