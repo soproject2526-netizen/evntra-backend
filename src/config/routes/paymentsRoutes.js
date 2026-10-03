@@ -1,12 +1,20 @@
 // src/routes/paymentsRoutes.js
+
 const express = require("express");
+
 const router = express.Router();
-const paymentController = require("../controllers/paymentsController");
-const authMiddleware = require("../../middleware/authMiddleware");
+
+const paymentController = require(
+  "../controllers/paymentsController"
+);
+
+const authMiddleware = require(
+  "../../middleware/authMiddleware"
+);
 
 
 /*
- * Create a payment attempt
+ * Create an Eventra payment attempt.
  */
 router.post(
   "/",
@@ -16,7 +24,29 @@ router.post(
 
 
 /*
- * Get payment attempts for the authenticated user's order
+ * Create a Razorpay Order for an existing
+ * Eventra payment attempt.
+ */
+router.post(
+  "/razorpay/order",
+  authMiddleware,
+  paymentController.createRazorpayPaymentOrder
+);
+
+
+/*
+ * Verify a Razorpay Checkout payment.
+ */
+router.post(
+  "/razorpay/verify",
+  authMiddleware,
+  paymentController.verifyRazorpayPayment
+);
+
+
+/*
+ * Get payment attempts for the authenticated
+ * user's order.
  */
 router.get(
   "/order/:order_id",
