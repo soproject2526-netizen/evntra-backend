@@ -1,9 +1,48 @@
-// src/routes/adminRoutes.js
-const express = require('express');
-const router = express.Router();
-const requireAuth = require('../middleware/requireAuth');
-const { createEvent } = require('../controllers/adminEventController');
 
-router.post('/events', requireAuth, createEvent);
+const express = require('express');
+const rateLimit = require('express-rate-limit');
+
+const router = express.Router();
+
+const {
+  adminLogin
+} = require('../controllers/adminAuthController');
+
+const requireAuth = require('../../middleware/requireAuth');
+const adminOnly = require('../../middleware/adminOnly');
+
+// Separate rate limit for Admin login attempts.
+const adminLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: 'Too many login attempts. Please try again later.'
+  }
+});
+
+// PUBLIC ROUTE
+// This must be registered before requireAuth and adminOnly.
+router.post('/login', adminLoginLimiter, adminLogin);
+
+// PROTECTED ROUTES
+// Every route registered below requires a valid Admin session.
+router.use(requireAuth);
+router.use(adminOnly);
+
+// Check the currently authenticated Admin.
+router.get('/me', (req, res) => {
+  return res.status(200).json({
+    success: true,
+    admin: {
+      id: req.user.id,
+      full_name: req.user.full_name,
+      email: req.user.email,
+      role: req.user.role
+    }
+  });
+});
 
 module.exports = router;

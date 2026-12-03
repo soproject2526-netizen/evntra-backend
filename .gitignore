@@ -1,2 +1,6 @@
 node_modules/
 .env
+.env.*
+/scripts/checkUserDatabase.js
+/scripts/createAdmin.js
+/scripts/resetAdminPassword.js

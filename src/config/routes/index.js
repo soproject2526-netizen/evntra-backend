@@ -234,5 +234,16 @@ router.use(
   require("./sandboxRoutes")
 );
 
+/*
+ * ============================================================
+ * ADMIN ROUTES
+ * ============================================================
+ */
+
+router.use(
+  "/admin",
+  require("./adminRoutes")
+);
+
 
 module.exports = router;

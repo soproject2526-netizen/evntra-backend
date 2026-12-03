@@ -104,8 +104,7 @@ async function signup(req, res, next) {
       mobile,
       password,
       confirm_password,
-      city_id,
-      role,
+      city_id
     } = req.body;
 
     const finalPhone = phone || mobile;
@@ -148,16 +147,7 @@ async function signup(req, res, next) {
       imageUrl = result.secure_url;
     }
 
-    const user = await User.create({
-      first_name,
-      last_name,
-      full_name,
-      email,
-      phone: finalPhone,
-      password_hash,
-      city_id,
-      profile_image: imageUrl, //  UPDATED
-      role: role || "user",
+    const user = await User.create({ first_name,last_name, full_name, email, phone: finalPhone,password_hash, city_id, profile_image: imageUrl, role: "user",
     });
 
     const token = signToken({

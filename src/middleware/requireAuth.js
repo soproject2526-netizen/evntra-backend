@@ -1,41 +1,61 @@
-const jwt = require('jsonwebtoken');
-const { User } = require('../config/models'); // FIX PATH ALSO
+
+const { User } = require("../config/models");
+const { verifyToken } = require("../utils/jwt");
 
 module.exports = async function requireAuth(req, res, next) {
   try {
-    const auth = req.headers.authorization;
+    const authHeader = req.headers.authorization;
 
-    if (!auth || !auth.startsWith('Bearer ')) {
-      return res.status(401).json({ message: 'Authorization required' });
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
     }
 
-    const token = auth.split(' ')[1];
+    const token = authHeader.slice(7).trim();
 
-    console.log("🔐 TOKEN RECEIVED:", token); //  DEBUG
+    if (!token) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid authorization token",
+      });
+    }
 
-    const payload = jwt.verify(token, process.env.JWT_SECRET || 'dev_jwt_secret');
-
-    console.log("📦 TOKEN PAYLOAD:", payload); //  DEBUG
+    const payload = verifyToken(token);
 
     if (!payload || !payload.id) {
-      return res.status(401).json({ message: 'Invalid token' });
+      return res.status(401).json({
+        success: false,
+        message: "Invalid authorization token",
+      });
     }
 
     const user = await User.findByPk(payload.id, {
-      attributes: ['id', 'first_name', 'last_name', 'email', 'role']
+      attributes: [
+        "id",
+        "first_name",
+        "last_name",
+        "full_name",
+        "email",
+        "role",
+      ],
     });
 
     if (!user) {
-      return res.status(401).json({ message: 'User not found' });
+      return res.status(401).json({
+        success: false,
+        message: "User account not found",
+      });
     }
-
-    console.log("👤 USER FROM DB:", user.toJSON()); // ✅ DEBUG
 
     req.user = user.toJSON();
 
     next();
-  } catch (err) {
-    console.error("❌ AUTH ERROR:", err.message);
-    return res.status(401).json({ message: 'Unauthorized' });
+  } catch (error) {
+    return res.status(401).json({
+      success: false,
+      message: "Invalid or expired token",
+    });
   }
 };
