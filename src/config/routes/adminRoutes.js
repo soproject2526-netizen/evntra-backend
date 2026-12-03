@@ -7,6 +7,9 @@ const router = express.Router();
 const {
   adminLogin
 } = require('../controllers/adminAuthController');
+const {
+  getDashboardStats,
+} = require('../controllers/adminDashboardController');
 
 const requireAuth = require('../../middleware/requireAuth');
 const adminOnly = require('../../middleware/adminOnly');
@@ -44,5 +47,7 @@ router.get('/me', (req, res) => {
     }
   });
 });
+
+router.get('/dashboard/stats', getDashboardStats);
 
 module.exports = router;
