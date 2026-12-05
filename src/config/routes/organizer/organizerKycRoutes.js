@@ -1,19 +1,17 @@
-const express = require('express');
+
+const express = require("express");
 const router = express.Router();
 
-const auth = require('../../../middleware/requireAuth');
-const upload = require('../../../middleware/upload');
-const organizerKycController = require('../../controllers/organizerKycController');
+const auth = require("../../../middleware/requireAuth");
+const uploadKycFiles = require("../../../middleware/kycUpload");
 
-// Submit / Update KYC
+const organizerKycController = require("../../controllers/organizerKycController");
+
+// Organizer authentication happens before file upload.
 router.post(
-  '/kyc',
+  "/kyc",
   auth,
-  upload.fields([
-    { name: 'aadhar', maxCount: 1 },
-    { name: 'pan', maxCount: 1 },
-    { name: 'video', maxCount: 1 }
-  ]),
+  uploadKycFiles,
   organizerKycController.submitKYC
 );
 
