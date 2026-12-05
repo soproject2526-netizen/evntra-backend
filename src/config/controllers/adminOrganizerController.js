@@ -1,0 +1,222 @@
+
+const { Op } = require("sequelize");
+const { User, OrganizerKYC } = require("../models");
+
+/*
+ * GET /api/admin/organizers
+ *
+ * Returns a paginated list of organizers and their KYC status.
+ * Does not expose KYC document identifiers or URLs.
+ */
+exports.getOrganizers = async (req, res) => {
+  try {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(
+      100,
+      Math.max(1, Number.parseInt(req.query.limit, 10) || 20)
+    );
+
+    const offset = (page - 1) * limit;
+    const search = String(req.query.search || "").trim();
+
+    const where = {
+      role: "organizer",
+    };
+
+    if (search) {
+      where[Op.or] = [
+        { full_name: { [Op.like]: `%${search}%` } },
+        { first_name: { [Op.like]: `%${search}%` } },
+        { last_name: { [Op.like]: `%${search}%` } },
+        { email: { [Op.like]: `%${search}%` } },
+      ];
+    }
+
+    const result = await User.findAndCountAll({
+      where,
+      attributes: [
+        "id",
+        "first_name",
+        "last_name",
+        "full_name",
+        "email",
+        "phone",
+        "role",
+        "createdAt",
+      ],
+      include: [
+        {
+          model: OrganizerKYC,
+          as: "kyc",
+          attributes: [
+            "id",
+            "status",
+            "rejection_reason",
+            "verified_at",
+            "createdAt",
+          ],
+          required: false,
+        },
+      ],
+      order: [["createdAt", "DESC"]],
+      limit,
+      offset,
+      distinct: true,
+    });
+
+    const organizers = result.rows.map((organizer) => {
+      const data = organizer.toJSON();
+
+      return {
+        id: data.id,
+        first_name: data.first_name,
+        last_name: data.last_name,
+        full_name: data.full_name,
+        email: data.email,
+        phone: data.phone,
+        role: data.role,
+        created_at: data.createdAt,
+        kyc: data.kyc
+          ? {
+              id: data.kyc.id,
+              status: data.kyc.status,
+              rejection_reason: data.kyc.rejection_reason,
+              verified_at: data.kyc.verified_at,
+              submitted_at: data.kyc.createdAt,
+            }
+          : {
+              id: null,
+              status: "not_submitted",
+              rejection_reason: null,
+              verified_at: null,
+              submitted_at: null,
+            },
+      };
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Organizers fetched successfully.",
+      data: {
+        organizers,
+        pagination: {
+          total: result.count,
+          page,
+          limit,
+          total_pages: Math.ceil(result.count / limit),
+        },
+      },
+    });
+  } catch (error) {
+    console.error("Admin Get Organizers Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to fetch organizers.",
+    });
+  }
+};
+
+/*
+ * GET /api/admin/organizers/:id
+ *
+ * Returns one organizer's profile and KYC review metadata.
+ * Private document identifiers are deliberately excluded.
+ */
+exports.getOrganizerDetails = async (req, res) => {
+  try {
+    const organizerId = Number.parseInt(req.params.id, 10);
+
+    if (!Number.isSafeInteger(organizerId) || organizerId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid organizer ID.",
+      });
+    }
+
+    const organizer = await User.findOne({
+      where: {
+        id: organizerId,
+        role: "organizer",
+      },
+      attributes: [
+        "id",
+        "first_name",
+        "last_name",
+        "full_name",
+        "email",
+        "phone",
+        "role",
+        "createdAt",
+      ],
+      include: [
+        {
+          model: OrganizerKYC,
+          as: "kyc",
+          attributes: [
+            "id",
+            "status",
+            "rejection_reason",
+            "verified_by",
+            "verified_at",
+            "createdAt",
+            "updatedAt",
+          ],
+          required: false,
+        },
+      ],
+    });
+
+    if (!organizer) {
+      return res.status(404).json({
+        success: false,
+        message: "Organizer not found.",
+      });
+    }
+
+    const data = organizer.toJSON();
+
+    return res.status(200).json({
+      success: true,
+      message: "Organizer details fetched successfully.",
+      data: {
+        organizer: {
+          id: data.id,
+          first_name: data.first_name,
+          last_name: data.last_name,
+          full_name: data.full_name,
+          email: data.email,
+          phone: data.phone,
+          role: data.role,
+          created_at: data.createdAt,
+        },
+        kyc: data.kyc
+          ? {
+              id: data.kyc.id,
+              status: data.kyc.status,
+              rejection_reason: data.kyc.rejection_reason,
+              verified_by: data.kyc.verified_by,
+              verified_at: data.kyc.verified_at,
+              submitted_at: data.kyc.createdAt,
+              updated_at: data.kyc.updatedAt,
+            }
+          : {
+              id: null,
+              status: "not_submitted",
+              rejection_reason: null,
+              verified_by: null,
+              verified_at: null,
+              submitted_at: null,
+              updated_at: null,
+            },
+      },
+    });
+  } catch (error) {
+    console.error("Admin Get Organizer Details Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to fetch organizer details.",
+    });
+  }
+};

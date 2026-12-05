@@ -10,6 +10,10 @@ const {
 const {
   getDashboardStats,
 } = require('../controllers/adminDashboardController');
+const {
+  getOrganizers,
+  getOrganizerDetails,
+} = require("../controllers/adminOrganizerController");
 
 const requireAuth = require('../../middleware/requireAuth');
 const adminOnly = require('../../middleware/adminOnly');
@@ -34,6 +38,8 @@ router.post('/login', adminLoginLimiter, adminLogin);
 // Every route registered below requires a valid Admin session.
 router.use(requireAuth);
 router.use(adminOnly);
+router.get("/organizers", getOrganizers);
+router.get("/organizers/:id", getOrganizerDetails);
 
 // Check the currently authenticated Admin.
 router.get('/me', (req, res) => {
