@@ -14,6 +14,11 @@ const {
   getOrganizers,
   getOrganizerDetails,
 } = require("../controllers/adminOrganizerController");
+const {
+  getKycDocuments,
+  approveKyc,
+  rejectKyc,
+} = require("../controllers/adminKycController");
 
 const requireAuth = require('../../middleware/requireAuth');
 const adminOnly = require('../../middleware/adminOnly');
@@ -40,6 +45,22 @@ router.use(requireAuth);
 router.use(adminOnly);
 router.get("/organizers", getOrganizers);
 router.get("/organizers/:id", getOrganizerDetails);
+
+// Organizer KYC review
+router.get(
+  "/organizers/:id/kyc/documents",
+  getKycDocuments
+);
+
+router.patch(
+  "/organizers/:id/kyc/approve",
+  approveKyc
+);
+
+router.patch(
+  "/organizers/:id/kyc/reject",
+  rejectKyc
+);
 
 // Check the currently authenticated Admin.
 router.get('/me', (req, res) => {
