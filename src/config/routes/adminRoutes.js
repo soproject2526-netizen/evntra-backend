@@ -19,6 +19,19 @@ const {
   approveKyc,
   rejectKyc,
 } = require("../controllers/adminKycController");
+const {
+  getEvents,
+  getEventDetails,
+  updateEventStatus,
+} = require("../controllers/adminEventController");
+const {
+  getBookings,
+  getBookingDetails,
+} = require("../controllers/adminBookingController");
+const {
+  getUsers,
+  getUserDetails,
+} = require("../controllers/adminUserController");
 
 const requireAuth = require('../../middleware/requireAuth');
 const adminOnly = require('../../middleware/adminOnly');
@@ -76,5 +89,37 @@ router.get('/me', (req, res) => {
 });
 
 router.get('/dashboard/stats', getDashboardStats);
+// ============================================================
+// ADMIN EVENT MANAGEMENT
+// ============================================================
+
+// Get all events with pagination and filters.
+router.get("/events", getEvents);
+
+// Get individual event details.
+router.get("/events/:id", getEventDetails);
+
+// ============================================================
+// ADMIN BOOKING MANAGEMENT
+// ============================================================
+
+// Get bookings with pagination and optional filters.
+router.get("/bookings", getBookings);
+
+// Get details of one booking.
+router.get("/bookings/:id", getBookingDetails);
+
+// ============================================================
+// ADMIN USER MANAGEMENT
+// ============================================================
+
+// Get users with pagination, search, and filters.
+router.get("/users", getUsers);
+
+// Get individual user details.
+router.get("/users/:id", getUserDetails);
+
+// Update event status.
+router.patch("/events/:id/status", updateEventStatus);
 
 module.exports = router;

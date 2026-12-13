@@ -181,7 +181,11 @@ safeHasMany(db.User, db.Message, {
   as: "messages",
 });
 
-
+// User belongs to selected City.
+safeBelongsTo(db.User, db.City, {
+  foreignKey: "city_id",
+  as: "city",
+});
 /*
  * ============================================================
  * CITY / EVENT

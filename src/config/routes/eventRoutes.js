@@ -2,12 +2,12 @@
 const express = require("express");
 const router = express.Router();
 const multer = require("multer");
-//const { CloudinaryStorage } = require('multer-storage-cloudinary');
-//const cloudinary = require('../cloudinary');
 const path = require("path");
+
 const eventController = require("../controllers/eventController");
 const eventsController = require("../controllers/eventsController");
 const { getEventDetail } = require("../controllers/eventDetailController");
+
 const requireAuth = require("../../middleware/requireAuth");
 const authOptional = require("../../middleware/authOptional");
 
@@ -19,7 +19,6 @@ const fileFilter = (req, file, cb) => {
       "image/jpeg",
       "image/png",
       "image/webp",
-
       "video/mp4",
       "video/quicktime",
       "video/x-matroska",
@@ -36,15 +35,11 @@ const fileFilter = (req, file, cb) => {
     ];
 
     const extension = path
-      .extname(file.originalname)
+      .extname(file.originalname || "")
       .toLowerCase();
 
-    const mimeAllowed = allowedMimeTypes.includes(
-      file.mimetype
-    );
-
-    const extensionAllowed =
-      allowedExtensions.includes(extension);
+    const mimeAllowed = allowedMimeTypes.includes(file.mimetype);
+    const extensionAllowed = allowedExtensions.includes(extension);
 
     if (!mimeAllowed || !extensionAllowed) {
       return cb(
@@ -61,31 +56,58 @@ const fileFilter = (req, file, cb) => {
   }
 };
 
-// Multer upload configuration
 const upload = multer({
   storage,
   fileFilter,
   limits: {
-    fileSize: 20 * 1024 * 1024
-  }
+    fileSize: 20 * 1024 * 1024,
+  },
 });
 
-// Create event
-router.post("/", upload.array("media", 10), requireAuth, eventController.createEvent);
+// CREATE EVENT
+// Authentication and KYC approval are checked by the controller.
+router.post(
+  "/",
+  requireAuth,
+  upload.array("media", 10),
+  eventController.createEvent
+);
 
-// Became Organizer
-router.post("/become-organizer", requireAuth, eventController.becomeOrganizer);
+// BECOME ORGANIZER
+router.post(
+  "/become-organizer",
+  requireAuth,
+  eventController.becomeOrganizer
+);
 
-// List all events
-router.get("/", authOptional, eventsController.listEvents);
+// PUBLIC EVENT LIST
+router.get(
+  "/",
+  authOptional,
+  eventsController.listEvents
+);
 
-// Single Detail Event 
-router.get("/:id", authOptional, getEventDetail);
+// PUBLIC EVENT DETAILS
+router.get(
+  "/:id",
+  authOptional,
+  getEventDetail
+);
 
-// Upload media file
-router.post("/upload-media", upload.single("media"), eventController.uploadEventMedia);
+// UPLOAD EVENT MEDIA
+router.post(
+  "/upload-media",
+  requireAuth,
+  upload.single("media"),
+  eventController.uploadEventMedia
+);
 
-// Update primary media for an event
-router.put( "/:id", upload.array("media", 10),eventController.updateEventMedia);
+// UPDATE EVENT MEDIA
+router.put(
+  "/:id",
+  requireAuth,
+  upload.array("media", 10),
+  eventController.updateEventMedia
+);
 
 module.exports = router;

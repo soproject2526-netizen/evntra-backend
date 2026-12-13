@@ -39,16 +39,16 @@ function generateDocumentUrl(publicId, format, resourceType) {
     Math.floor(Date.now() / 1000) +
     DOCUMENT_LINK_VALIDITY_SECONDS;
 
-  const url = cloudinary.utils.private_download_url(
-    publicId,
-    format,
-    {
-      resource_type: resourceType,
-      type: "authenticated",
-      expires_at: expiresAt,
-      attachment: true,
-    }
-  );
+const url = cloudinary.utils.private_download_url(
+  publicId,
+  format,
+  {
+    resource_type: resourceType,
+    type: "authenticated",
+    expires_at: expiresAt,
+    attachment: false
+  }
+);
 
   return {
     url,

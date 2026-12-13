@@ -1,4 +1,4 @@
-const { Event, EventMedia, EventSubcategory, User } = require('../models');
+const { Event, EventMedia, EventSubcategory, User, OrganizerKYC } = require('../models');
 const cloudinary = require("../cloudinary");
 const { Readable } = require("stream");
 const fs = require('fs');
@@ -54,10 +54,11 @@ function uploadBufferToCloudinary(file) {
 
 // CREATE EVENT
 async function createEvent(req, res) {
-  const transaction = await Event.sequelize.transaction();
+  let transaction;
   const uploadedCloudinaryAssets = [];
 
   try {
+    transaction = await Event.sequelize.transaction();
     const {
       category_id,
       subcategory_ids,
@@ -108,7 +109,11 @@ async function createEvent(req, res) {
       });
     }
 
-    const user = await User.findByPk(req.user.id);
+
+    const user = await User.findByPk(req.user.id, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
 
     if (!user || user.role !== "organizer") {
       if (!transaction.finished) {
@@ -117,9 +122,40 @@ async function createEvent(req, res) {
 
       return res.status(403).json({
         success: false,
-        message: "Only organizers can create events",
+        message: "Only organizers can create events.",
       });
     }
+
+    // Check whether the organizer's KYC has been approved.
+    const organizerKyc = await OrganizerKYC.findOne({
+      where: {
+        organizer_id: user.id,
+      },
+      attributes: ["status"],
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    const kycStatus = organizerKyc
+      ? organizerKyc.status
+      : "not_submitted";
+
+    // Only approved organizers can create events.
+    if (kycStatus !== "approved") {
+      if (!transaction.finished) {
+        await transaction.rollback();
+      }
+
+      return res.status(403).json({
+        success: false,
+        code: "KYC_APPROVAL_REQUIRED",
+        message: "Your KYC must be approved before you can create events.",
+        data: {
+          kyc_status: kycStatus,
+        },
+      });
+    }
+
 
     // --------------------------------------------------
     // CREATE EVENT
@@ -411,7 +447,6 @@ async function becomeOrganizer(req, res) {
 
     const user = await User.findByPk(req.user.id);
 
-    console.log("USER FROM DB BEFORE:", user.toJSON());
 
     if (!user) {
       return res.status(404).json({
@@ -419,6 +454,8 @@ async function becomeOrganizer(req, res) {
         message: "User not found"
       });
     }
+
+    console.log("USER FROM DB BEFORE:", user.toJSON());
 
     await user.update({ role: "organizer" });
 
@@ -523,8 +560,7 @@ async function updateEventMedia(req, res) {
       });
     }
 
-    const event = await Event.findByPk(id, {
-      transaction
+    const event = await Event.findByPk(id, { transaction
     });
 
     if (!event) {
@@ -533,6 +569,17 @@ async function updateEventMedia(req, res) {
       return res.status(404).json({
         success: false,
         message: "Event not found"
+      });
+    }
+
+    // Only the organizer who owns this event can update its media.
+    if ( !req.user || event.organizer_id !== req.user.id
+    ) {
+      await transaction.rollback();
+
+      return res.status(403).json({
+        success: false,
+        message: "You are not authorized to update this event."
       });
     }
 

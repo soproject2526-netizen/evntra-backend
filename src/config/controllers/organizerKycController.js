@@ -353,3 +353,74 @@ exports.submitKYC = async (req, res) => {
     });
   }
 };
+
+
+/*
+ * GET /api/organizer/kyc/status
+ *
+ * Returns the KYC status of the currently authenticated organizer.
+ */
+exports.getKYCStatus = async (req, res) => {
+  try {
+    if (!req.user || !req.user.id) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required.",
+      });
+    }
+
+    if (req.user.role !== "organizer") {
+      return res.status(403).json({
+        success: false,
+        message: "Only organizers can access KYC status.",
+      });
+    }
+
+    const kyc = await OrganizerKYC.findOne({
+      where: {
+        organizer_id: req.user.id,
+      },
+      attributes: [
+        "status",
+        "rejection_reason",
+        "verified_at",
+        "createdAt",
+        "updatedAt",
+      ],
+    });
+
+    // A valid organizer who has not submitted KYC yet.
+    if (!kyc) {
+      return res.status(200).json({
+        success: true,
+        message: "KYC has not been submitted yet.",
+        data: {
+          status: "not_submitted",
+          rejection_reason: null,
+          verified_at: null,
+          submitted_at: null,
+          updated_at: null,
+        },
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Organizer KYC status fetched successfully.",
+      data: {
+        status: kyc.status,
+        rejection_reason: kyc.rejection_reason,
+        verified_at: kyc.verified_at,
+        submitted_at: kyc.createdAt,
+        updated_at: kyc.updatedAt,
+      },
+    });
+  } catch (error) {
+    console.error("Organizer KYC Status Error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to fetch organizer KYC status.",
+    });
+  }
+};

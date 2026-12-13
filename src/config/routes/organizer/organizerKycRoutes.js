@@ -15,4 +15,11 @@ router.post(
   organizerKycController.submitKYC
 );
 
+// Get current organizer KYC status
+router.get(
+  "/kyc/status",
+  auth,
+  organizerKycController.getKYCStatus
+);
+
 module.exports = router;
