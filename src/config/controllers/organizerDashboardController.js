@@ -1,107 +1,217 @@
+
 const { Op, Sequelize } = require("sequelize");
-const { Event, Order, City, User, Withdrawal } = require("../models");
+
+const {
+  Event,
+  Order,
+  City,
+  User,
+  Withdrawal,
+} = require("../models");
+
 const { getRuntimeStatus } = require("../../utils/eventRuntimeStatus");
 
-/**
- * GET /api/organizer/dashboard/overview
- */
-/**
- * GET /api/organizer/dashboard/overview
- */
+const {
+  getOrganizerWallet,
+} = require("../../services/organizerWalletService");
+
+// ============================================================
+// COMMON HELPERS
+// ============================================================
+
+const DEFAULT_PAGE = 1;
+const DEFAULT_LIMIT = 10;
+const MAX_LIMIT = 100;
+
+const getPagination = (query) => {
+  const requestedPage = Number(query.page);
+  const requestedLimit = Number(query.limit);
+
+  const page =
+    Number.isInteger(requestedPage) && requestedPage > 0
+      ? requestedPage
+      : DEFAULT_PAGE;
+
+  const limit =
+    Number.isInteger(requestedLimit) && requestedLimit > 0
+      ? Math.min(requestedLimit, MAX_LIMIT)
+      : DEFAULT_LIMIT;
+
+  return {
+    page,
+    limit,
+    offset: (page - 1) * limit,
+  };
+};
+
+// Actual database status:
+// draft | published | cancelled
+//
+// Display status:
+// DRAFT | UPCOMING | ACTIVE | COMPLETED | CANCELLED
+
+const getDisplayEventStatus = (event) => {
+  const databaseStatus = String(event.status || "").toLowerCase();
+
+  if (databaseStatus === "draft") {
+    return "DRAFT";
+  }
+
+  if (databaseStatus === "cancelled") {
+    return "CANCELLED";
+  }
+
+  if (databaseStatus === "published") {
+    const startTime = event.start_time;
+    const endTime = event.end_time;
+
+    if (!startTime || !endTime) {
+      return "UNKNOWN";
+    }
+
+    const start = new Date(startTime);
+    const end = new Date(endTime);
+
+    if (
+      Number.isNaN(start.getTime()) ||
+      Number.isNaN(end.getTime()) ||
+      end < start
+    ) {
+      return "UNKNOWN";
+    }
+
+    return getRuntimeStatus(start, end);
+  }
+
+  return "UNKNOWN";
+};
+
+// ============================================================
+// GET DASHBOARD OVERVIEW
+// GET /api/organizer/dashboard/overview
+// ============================================================
+
 exports.getDashboardOverview = async (req, res) => {
   try {
     const organizerId = req.user.id;
 
     const events = await Event.findAll({
-      where: { organizer_id: organizerId },
-      attributes: ["id", "status", "start_time", "end_time"],
+      where: {
+        organizer_id: organizerId,
+      },
+      attributes: [
+        "id",
+        "status",
+        "start_time",
+        "end_time",
+        "capacity",
+        "likes_count",
+      ],
       raw: true,
     });
 
-    const eventIds = events.map((e) => e.id);
+    const eventIds = events.map((event) => event.id);
 
-    // ✅ FIX: Early return when no events exist
-    if (!eventIds.length) {
-      return res.json({
-        success: true,
-        data: {
-          total_events: 0,
-          pending_events: 0,
-          approved_events: 0,
-          active_events: 0,
-          rejected_events: 0,
-          total_bookings: 0,
-          total_revenue: 0,
-        },
-      });
+    const eventCounts = {
+      draft_events: 0,
+      upcoming_events: 0,
+      active_events: 0,
+      completed_events: 0,
+      cancelled_events: 0,
+    };
+
+    let totalCapacity = 0;
+    let totalLikes = 0;
+
+    for (const event of events) {
+      const displayStatus = getDisplayEventStatus(event);
+
+      if (displayStatus === "DRAFT") {
+        eventCounts.draft_events++;
+      } else if (displayStatus === "UPCOMING") {
+        eventCounts.upcoming_events++;
+      } else if (displayStatus === "ACTIVE") {
+        eventCounts.active_events++;
+      } else if (displayStatus === "COMPLETED") {
+        eventCounts.completed_events++;
+      } else if (displayStatus === "CANCELLED") {
+        eventCounts.cancelled_events++;
+      }
+
+      totalCapacity += Number(event.capacity || 0);
+      totalLikes += Number(event.likes_count || 0);
     }
 
-    // ---------- Booking stats ----------
-    const bookingStats = await Order.findOne({
-      attributes: [
-        [Sequelize.fn("COUNT", Sequelize.col("id")), "total_bookings"],
-        [
-          Sequelize.fn(
-            "COALESCE",
-            Sequelize.fn("SUM", Sequelize.col("total_price")),
-            0,
-          ),
-          "total_revenue",
+    let totalBookings = 0;
+    let totalRevenue = 0;
+
+    if (eventIds.length > 0) {
+      const bookingStats = await Order.findOne({
+        attributes: [
+          [
+            Sequelize.fn("COUNT", Sequelize.col("id")),
+            "total_bookings",
+          ],
+          [
+            Sequelize.fn(
+              "COALESCE",
+              Sequelize.fn("SUM", Sequelize.col("total_price")),
+              0,
+            ),
+            "total_revenue",
+          ],
         ],
-      ],
-      where: {
-        event_id: { [Op.in]: eventIds },
-        status: "PAID",
-      },
-      raw: true,
-    });
+        where: {
+          event_id: {
+            [Op.in]: eventIds,
+          },
+          status: "PAID",
+        },
+        raw: true,
+      });
 
-    // ---------- Active events count ----------
-    const now = new Date();
+      totalBookings = Number(bookingStats?.total_bookings || 0);
+      totalRevenue = Number(bookingStats?.total_revenue || 0);
+    }
 
-    const activeEventsCount = events.filter((e) => {
-      const start = new Date(e.start_time);
-      const end = new Date(e.end_time);
-
-      return (
-        e.status === "ACTIVE" ||
-        (e.status === "APPROVED" && now >= start && now <= end)
-      );
-    }).length;
-
-    return res.json({
+    return res.status(200).json({
       success: true,
       data: {
         total_events: events.length,
-        pending_events: events.filter((e) => e.status === "PENDING").length,
-        approved_events: events.filter((e) => e.status === "APPROVED").length,
-        active_events: activeEventsCount,
-        rejected_events: events.filter((e) => e.status === "REJECTED").length,
-        total_bookings: Number(bookingStats.total_bookings || 0),
-        total_revenue: Number(bookingStats.total_revenue || 0),
+        total_bookings: totalBookings,
+        total_revenue: totalRevenue,
+        total_likes: totalLikes,
+        total_capacity: totalCapacity,
+
+        ...eventCounts,
       },
     });
   } catch (error) {
-    console.error("Overview error:", error);
-    res.status(500).json({ success: false, message: error.message });
+    console.error("Organizer dashboard overview error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to load organizer dashboard overview",
+    });
   }
 };
 
-/**
- * GET /api/organizer/dashboard/events
- */
+// ============================================================
+// GET ORGANIZER EVENTS
+// GET /api/organizer/dashboard/events
+// ============================================================
+
 exports.getOrganizerEvents = async (req, res) => {
   try {
-    const userId = req.user.id;
-    const page = +req.query.page || 1;
-    const limit = +req.query.limit || 10;
-    const offset = (page - 1) * limit;
+    const organizerId = req.user.id;
+
+    const { page, limit, offset } = getPagination(req.query);
 
     const { rows: events, count } = await Event.findAndCountAll({
       where: {
-        organizer_id: userId,
-        status: { [Op.in]: ["PENDING", "APPROVED", "ACTIVE", "REJECTED"] },
+        organizer_id: organizerId,
       },
+
       include: [
         {
           model: City,
@@ -110,194 +220,227 @@ exports.getOrganizerEvents = async (req, res) => {
           required: false,
         },
       ],
+
       order: [["created_at", "DESC"]],
+
       limit,
       offset,
+      distinct: true,
     });
 
-    const eventIds = events.map((e) => e.id);
-
-    // Booking stats per event
-    const stats = await Order.findAll({
-      where: { event_id: eventIds, status: "PAID" },
-      attributes: [
-        "event_id",
-        [Sequelize.fn("COUNT", Sequelize.col("id")), "total_bookings"],
-        [Sequelize.fn("SUM", Sequelize.col("quantity")), "total_attendees"],
-        [Sequelize.fn("SUM", Sequelize.col("total_price")), "total_revenue"],
-      ],
-      group: ["event_id"],
-      raw: true,
-    });
+    const eventIds = events.map((event) => event.id);
 
     const statsMap = {};
-    stats.forEach((r) => {
-      statsMap[r.event_id] = {
-        total_bookings: Number(r.total_bookings || 0),
-        total_attendees: Number(r.total_attendees || 0),
-        total_revenue: Number(r.total_revenue || 0),
+
+    if (eventIds.length > 0) {
+      const stats = await Order.findAll({
+        where: {
+          event_id: {
+            [Op.in]: eventIds,
+          },
+          status: "PAID",
+        },
+
+        attributes: [
+          "event_id",
+
+          [
+            Sequelize.fn("COUNT", Sequelize.col("id")),
+            "total_bookings",
+          ],
+
+          [
+            Sequelize.fn("SUM", Sequelize.col("quantity")),
+            "total_attendees",
+          ],
+
+          [
+            Sequelize.fn("SUM", Sequelize.col("total_price")),
+            "total_revenue",
+          ],
+        ],
+
+        group: ["event_id"],
+        raw: true,
+      });
+
+      for (const row of stats) {
+        statsMap[row.event_id] = {
+          total_bookings: Number(row.total_bookings || 0),
+          total_attendees: Number(row.total_attendees || 0),
+          total_revenue: Number(row.total_revenue || 0),
+        };
+      }
+    }
+
+    const eventData = events.map((event) => {
+      const displayStatus = getDisplayEventStatus(event);
+
+      const eventStats = statsMap[event.id] || {
+        total_bookings: 0,
+        total_attendees: 0,
+        total_revenue: 0,
+      };
+
+      return {
+        id: event.id,
+        title: event.title,
+
+        // Flutter display status
+        status: displayStatus,
+
+        // Original database status
+        db_status: event.status,
+
+        // Actual database datetime fields
+        start_date: event.start_time,
+        end_date: event.end_time,
+
+        start_time: event.start_time,
+        end_time: event.end_time,
+
+        venue_name: event.venue_name || "—",
+        city: event.city?.name || "—",
+
+        total_bookings: eventStats.total_bookings,
+        total_attendees: eventStats.total_attendees,
+        total_revenue: eventStats.total_revenue,
+
+        capacity: Number(event.capacity || 0),
+        likes_count: Number(event.likes_count || 0),
       };
     });
 
-    const now = new Date();
-
-    // const mapUIStatus = (e) => {
-    //   const start = new Date(e.start_date);
-    //   const end = new Date(e.end_date);
-
-    //   if (e.status === 'PENDING') return 'PENDING';
-    //   if (e.status === 'REJECTED') return 'REJECTED';
-    //   if (e.status === 'ACTIVE') return 'ACTIVE';
-    //   if (e.status === 'APPROVED') {
-    //     if (now < start) return 'APPROVED';
-    //     if (now >= start && now <= end) return 'ACTIVE';
-    //     if (now > end) return 'COMPLETED';
-    //   }
-    //   return 'UNKNOWN';
-    // };
-
-    // const mapRuntimeStatus = (e) => {
-    //   const start = new Date(e.start_date);
-    //   const end = new Date(e.end_date);
-
-    //   if (e.status === 'PENDING') return 'UPCOMING';
-    //   if (e.status === 'REJECTED') return 'REJECTED';
-    //   if (e.status === 'ACTIVE') return now >= start && now <= end ? 'ACTIVE' : now < start ? 'UPCOMING' : 'COMPLETED';
-    //   if (e.status === 'APPROVED') return now < start ? 'UPCOMING' : now >= start && now <= end ? 'ACTIVE' : 'COMPLETED';
-
-    //   return 'UNKNOWN';
-    // };
-
-    const mapUIStatus = (e) => {
-      const start = new Date(e.start_date);
-      const end = new Date(e.end_date);
-      const now = new Date();
-
-      if (e.status === "PENDING") return "PENDING";
-      if (e.status === "REJECTED") return "REJECTED"; // ✅ handle rejected
-      if (e.status === "ACTIVE") return "ACTIVE";
-      if (e.status === "APPROVED") {
-        if (now < start) return "APPROVED";
-        if (now >= start && now <= end) return "ACTIVE";
-        if (now > end) return "COMPLETED";
-      }
-      return "UNKNOWN";
-    };
-
-    const mapRuntimeStatus = (e) => {
-      const start = new Date(e.start_date);
-      const end = new Date(e.end_date);
-      const now = new Date();
-
-      if (e.status === "PENDING") return "UPCOMING";
-      if (e.status === "REJECTED") return "REJECTED"; // ✅ handle rejected
-      if (e.status === "ACTIVE")
-        return now >= start && now <= end
-          ? "ACTIVE"
-          : now < start
-            ? "UPCOMING"
-            : "COMPLETED";
-      if (e.status === "APPROVED")
-        return now < start
-          ? "UPCOMING"
-          : now >= start && now <= end
-            ? "ACTIVE"
-            : "COMPLETED";
-
-      return "UNKNOWN";
-    };
-
-    return res.json({
+    return res.status(200).json({
       success: true,
+
       pagination: {
         total: count,
         page,
         limit,
         total_pages: Math.ceil(count / limit),
       },
-      events: events.map((e) => ({
-        id: e.id,
-        title: e.title,
-        start_date: e.start_date,
-        end_date: e.end_date,
-        ui_status: mapUIStatus(e),
-        db_status: e.status,
-        venue_name: e.venue_name || "—",
-        city: e.city?.name || "—",
-        total_bookings: statsMap[e.id]?.total_bookings || 0,
-        total_attendees: statsMap[e.id]?.total_attendees || 0,
-        total_revenue: statsMap[e.id]?.total_revenue || 0,
-        runtime_status: mapRuntimeStatus(e),
-      })),
+
+      // Flutter currently reads data['data']
+      data: eventData,
     });
   } catch (error) {
-    console.error("Events error:", error);
-    res.status(500).json({ success: false, message: error.message });
+    console.error("Organizer events error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to load organizer events",
+    });
   }
 };
 
-/**
- * GET /api/organizer/dashboard/bookings
- */
+// ============================================================
+// GET ORGANIZER BOOKINGS
+// GET /api/organizer/dashboard/bookings
+// ============================================================
+
 exports.getOrganizerBookings = async (req, res) => {
   try {
     const organizerId = req.user.id;
-    const page = +req.query.page || 1;
-    const limit = +req.query.limit || 10;
+
+    const { page, limit, offset } = getPagination(req.query);
 
     const { count, rows } = await Order.findAndCountAll({
       include: [
         {
           model: Event,
           as: "event",
-          where: { organizer_id: organizerId },
-          attributes: ["id", "title"],
+
+          where: {
+            organizer_id: organizerId,
+          },
+
+          attributes: [
+            "id",
+            "title",
+          ],
+
+          required: true,
         },
       ],
+
       order: [["created_at", "DESC"]],
+
       limit,
-      offset: (page - 1) * limit,
+      offset,
+      distinct: true,
     });
 
-    return res.json({
+    const bookingData = rows.map((order) => ({
+      id: order.id,
+      event_id: order.event_id,
+      event_title: order.event?.title || "",
+
+      ticket_type: order.ticket_type,
+      quantity: Number(order.quantity || 0),
+      total_price: Number(order.total_price || 0),
+
+      status: order.status,
+      created_at: order.created_at,
+    }));
+
+    return res.status(200).json({
       success: true,
+
       pagination: {
         total: count,
         page,
         limit,
         total_pages: Math.ceil(count / limit),
       },
-      data: rows.map((order) => ({
-        id: order.id,
-        event_id: order.event_id,
-        event_title: order.event.title,
-        ticket_type: order.ticket_type,
-        quantity: order.quantity,
-        total_price: order.total_price,
-        created_at: order.created_at,
-      })),
+
+      data: bookingData,
     });
   } catch (error) {
-    console.error("Bookings error:", error);
-    res.status(500).json({ success: false });
+    console.error("Organizer bookings error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to load organizer bookings",
+    });
   }
 };
 
-// ---------- Event bookings per event ----------
+// ============================================================
+// GET BOOKINGS FOR A PARTICULAR EVENT
+// GET /api/organizer/dashboard/event/:eventId/bookings
+// ============================================================
+
 exports.getEventBookings = async (req, res) => {
   try {
     const organizerId = req.user.id;
     const eventId = req.params.eventId;
 
+    const { page, limit, offset } = getPagination(req.query);
+
     const { count, rows } = await Order.findAndCountAll({
-      where: { event_id: eventId },
+      where: {
+        event_id: eventId,
+      },
+
       include: [
         {
           model: Event,
           as: "event",
-          attributes: ["id", "title", "venue_name", "organizer_id"],
-          where: { organizer_id: organizerId },
+
+          attributes: [
+            "id",
+            "title",
+            "venue_name",
+            "organizer_id",
+          ],
+
+          where: {
+            organizer_id: organizerId,
+          },
+
           required: true,
+
           include: [
             {
               model: City,
@@ -307,274 +450,303 @@ exports.getEventBookings = async (req, res) => {
             },
           ],
         },
+
         {
           model: User,
           as: "customer",
-          attributes: ["id", "full_name", "email"],
+
+          attributes: [
+            "id",
+            "full_name",
+            "email",
+          ],
+
           required: false,
         },
       ],
+
       order: [["created_at", "DESC"]],
+
+      limit,
+      offset,
+      distinct: true,
     });
 
-    return res.json({
+    const bookingData = rows.map((order) => ({
+      id: order.id,
+      event_id: order.event_id,
+
+      event_title: order.event?.title || "",
+      venue_name: order.event?.venue_name || null,
+      city_name: order.event?.city?.name || null,
+
+      customer_name: order.customer?.full_name || "",
+      customer_email: order.customer?.email || "",
+
+      ticket_type: order.ticket_type,
+      quantity: Number(order.quantity || 0),
+      total_price: Number(order.total_price || 0),
+
+      status: order.status,
+      created_at: order.created_at,
+    }));
+
+    return res.status(200).json({
       success: true,
+
       pagination: {
         total: count,
-        page: 1,
-        limit: count,
-        total_pages: 1,
+        page,
+        limit,
+        total_pages: Math.ceil(count / limit),
       },
-      data: rows.map((order) => ({
-        id: order.id,
-        event_id: order.event_id,
-        event_title: order.event?.title || "",
-        venue_name: order.event?.venue_name || null,
-        city_name: order.event?.city?.name || null,
-        customer_name: order.customer?.full_name || "",
-        customer_email: order.customer?.email || "",
-        ticket_type: order.ticket_type,
-        quantity: order.quantity,
-        total_price: order.total_price,
-        created_at: order.created_at,
-      })),
+
+      data: bookingData,
     });
   } catch (error) {
-    console.error("Event bookings error:", error);
-    res
-      .status(500)
-      .json({ success: false, message: "Failed to load event bookings" });
+    console.error("Organizer event bookings error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to load event bookings",
+    });
   }
 };
 
-// ---------- Revenue ----------
+// ============================================================
+// GET ORGANIZER REVENUE
+// GET /api/organizer/dashboard/revenue
+// ============================================================
+
 exports.getOrganizerRevenue = async (req, res) => {
   try {
     const organizerId = req.user.id;
 
-    const revenueResult = await Order.findOne({
-      attributes: [
-        [
-          Sequelize.fn(
-            "COALESCE",
-            Sequelize.fn("SUM", Sequelize.col("total_price")),
-            0,
-          ),
-          "total_revenue",
-        ],
-      ],
-      include: [
-        {
-          model: Event,
-          as: "event",
-          where: { organizer_id: organizerId },
-          attributes: [],
-        },
-      ],
-      where: { status: "PAID" },
-      raw: true,
-    });
+    // Wallet service is the shared calculation source.
+    const wallet = await getOrganizerWallet(organizerId);
 
-    const totalRevenue = Number(revenueResult.total_revenue || 0);
-    const platformFee = totalRevenue * 0.1;
-    const netEarnings = totalRevenue - platformFee;
-
-    const withdrawnResult = await Withdrawal.findOne({
-      attributes: [
-        [
-          Sequelize.fn(
-            "COALESCE",
-            Sequelize.fn("SUM", Sequelize.col("amount")),
-            0,
-          ),
-          "withdrawn_amount",
-        ],
-      ],
-      where: { organizer_id: organizerId, status: "APPROVED" },
-      raw: true,
-    });
-    const pendingResult = await Withdrawal.findOne({
-      attributes: [
-        [
-          Sequelize.fn(
-            "COALESCE",
-            Sequelize.fn("SUM", Sequelize.col("amount")),
-            0,
-          ),
-          "pending_amount",
-        ],
-      ],
-      where: { organizer_id: organizerId, status: "PENDING" },
-      raw: true,
-    });
-
-    const availableBalance = Math.max(
-      netEarnings -
-        Number(withdrawnResult.withdrawn_amount || 0) -
-        Number(pendingResult.pending_amount || 0),
-      0,
-    );
-
-    return res.json({
+    return res.status(200).json({
       success: true,
+
       data: {
-        total_revenue: totalRevenue,
-        platform_fee: platformFee,
-        net_earnings: netEarnings,
-        withdrawn_amount: Number(withdrawnResult.withdrawn_amount || 0),
-        available_balance: availableBalance,
+        total_revenue: Number(wallet.total_revenue || 0),
+        platform_fee: Number(wallet.platform_fee || 0),
+        net_earnings: Number(wallet.net_earnings || 0),
+
+        withdrawn_amount: Number(wallet.withdrawn_amount || 0),
+        pending_amount: Number(wallet.pending_amount || 0),
+
+        available_balance: Number(wallet.available_balance || 0),
       },
     });
   } catch (error) {
-    console.error("Revenue error:", error);
-    res.status(500).json({ success: false, message: "Failed to load revenue" });
+    console.error("Organizer revenue error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to load organizer revenue",
+    });
   }
 };
 
-// ---------- Withdrawals summary ----------
+// ============================================================
+// GET WITHDRAWALS SUMMARY
+// GET /api/organizer/dashboard/withdrawals/summary
+// ============================================================
+
 exports.getWithdrawalsSummary = async (req, res) => {
   try {
     const organizerId = req.user.id;
 
     const result = await Withdrawal.findOne({
-      where: { organizer_id: organizerId },
+      where: {
+        organizer_id: organizerId,
+      },
+
       attributes: [
         [
           Sequelize.fn(
             "COALESCE",
             Sequelize.fn(
               "SUM",
-              Sequelize.literal(`CASE WHEN status='APPROVED' THEN amount END`),
+              Sequelize.literal(
+                "CASE WHEN status = 'approved' THEN amount ELSE 0 END",
+              ),
             ),
             0,
           ),
           "withdrawn_amount",
         ],
+
         [
           Sequelize.fn(
             "COALESCE",
             Sequelize.fn(
               "SUM",
-              Sequelize.literal(`CASE WHEN status='PENDING' THEN amount END`),
+              Sequelize.literal(
+                "CASE WHEN status = 'pending' THEN amount ELSE 0 END",
+              ),
             ),
             0,
           ),
           "pending_amount",
         ],
       ],
+
       raw: true,
     });
 
-    return res.json({
+    return res.status(200).json({
       success: true,
+
       data: {
-        withdrawn_amount: Number(result.withdrawn_amount || 0),
-        pending_amount: Number(result.pending_amount || 0),
+        withdrawn_amount: Number(result?.withdrawn_amount || 0),
+        pending_amount: Number(result?.pending_amount || 0),
       },
     });
   } catch (error) {
-    console.error("Withdrawal summary error:", error);
-    res
-      .status(500)
-      .json({ success: false, message: "Failed to load withdrawals summary" });
+    console.error("Withdrawals summary error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to load withdrawals summary",
+    });
   }
 };
 
-// ---------- Withdrawals list ----------
+// ============================================================
+// GET WITHDRAWAL HISTORY
+// GET /api/organizer/dashboard/withdrawals
+// ============================================================
+
 exports.getWithdrawals = async (req, res) => {
   try {
     const withdrawals = await Withdrawal.findAll({
-      where: { organizer_id: req.user.id },
-      order: [["requested_at", "DESC"]],
+      where: {
+        organizer_id: req.user.id,
+      },
+
+      order: [
+        ["requested_at", "DESC"],
+      ],
     });
 
-    return res.json({ success: true, data: withdrawals });
+    return res.status(200).json({
+      success: true,
+      data: withdrawals,
+    });
   } catch (error) {
     console.error("Withdrawals list error:", error);
-    res
-      .status(500)
-      .json({ success: false, message: "Failed to load withdrawals" });
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to load withdrawals",
+    });
   }
 };
 
-// ---------- Create withdrawal ----------
-// exports.createWithdrawal = async (req, res) => {
-//   try {
-//     const { amount } = req.body;
-//     const organizerId = req.user.id;
-
-//     if (!amount || amount <= 0) return res.status(400).json({ success: false, message: 'Invalid amount' });
-
-//     const revenue = await Order.findOne({
-//       attributes: [[Sequelize.fn('SUM', Sequelize.col('total_price')), 'total']],
-//       include: [{ model: Event, as: 'event', where: { user_id: organizerId }, attributes: [] }],
-//       where: { status: 'PAID' },
-//       raw: true
-//     });
-
-//     const totalRevenue = Number(revenue?.total || 0);
-//     const platformFee = totalRevenue * 0.1;
-//     const netEarnings = totalRevenue - platformFee;
-
-//     const withdrawn = await Withdrawal.sum('amount', { where: { organizer_id: organizerId, status: 'APPROVED' } });
-
-//     const availableBalance = netEarnings - Number(withdrawn || 0);
-
-//     if (amount > availableBalance) return res.status(400).json({ success: false, message: 'Insufficient available balance' });
-
-//     const withdrawal = await Withdrawal.create({ organizer_id: organizerId, amount, status: 'PENDING' });
-
-//     return res.json({ success: true, data: withdrawal });
-//   } catch (error) {
-//     console.error('Create withdrawal error:', error);
-//     res.status(500).json({ success: false, message: 'Failed to create withdrawal' });
-//   }
-// };
-
-const { getOrganizerWallet } = require("../../services/organizerWalletService");
+// ============================================================
+// CREATE WITHDRAWAL
+// POST /api/organizer/dashboard/withdrawals
+// ============================================================
 
 exports.createWithdrawal = async (req, res) => {
+  let transaction;
+
   try {
     const organizerId = req.user.id;
-    const { amount } = req.body;
+    const rawAmount = req.body?.amount;
 
-    // 1️⃣ Validate amount
-    if (!amount || amount <= 0) {
+    const amount = Number(rawAmount);
+
+    // Validate amount.
+    if (
+      rawAmount === undefined ||
+      rawAmount === null ||
+      rawAmount === "" ||
+      !Number.isFinite(amount) ||
+      amount <= 0 ||
+      !/^\d+(\.\d{1,2})?$/.test(String(rawAmount).trim())
+    ) {
       return res.status(400).json({
         success: false,
-        message: "Invalid amount",
+        message: "Please provide a valid withdrawal amount with up to two decimal places",
       });
     }
 
-    // 2️⃣ Get wallet (🔥 SINGLE SOURCE OF TRUTH)
-    const wallet = await getOrganizerWallet(organizerId);
+    // Serialize withdrawal requests for the same organizer.
+    // Locking the organizer row prevents two simultaneous requests
+    // from both using the same available balance.
+    transaction = await Withdrawal.sequelize.transaction();
 
-    const availableBalance = wallet.available_balance;
+    const organizer = await User.findByPk(organizerId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
 
-    // 3️⃣ Check balance
+    if (!organizer) {
+      await transaction.rollback();
+      transaction = null;
+
+      return res.status(404).json({
+        success: false,
+        message: "Organizer account not found",
+      });
+    }
+
+    // Read the latest wallet balance while holding the organizer lock.
+    const wallet = await getOrganizerWallet(organizerId, {
+      transaction,
+    });
+
+    const availableBalance = Number(wallet.available_balance || 0);
+
     if (amount > availableBalance) {
+      await transaction.rollback();
+      transaction = null;
+
       return res.status(400).json({
         success: false,
         message: "Insufficient available balance",
+        data: {
+          available_balance: availableBalance,
+        },
       });
     }
 
-    // 4️⃣ Create withdrawal
-    const withdrawal = await Withdrawal.create({
-      organizer_id: organizerId,
-      amount,
-      status: "PENDING",
-    });
+    const withdrawal = await Withdrawal.create(
+      {
+        organizer_id: organizerId,
+        amount,
+        status: "pending",
+      },
+      {
+        transaction,
+      },
+    );
 
-    return res.json({
+    await transaction.commit();
+    transaction = null;
+
+    return res.status(201).json({
       success: true,
+      message: "Withdrawal request submitted successfully",
       data: withdrawal,
     });
   } catch (error) {
+    if (transaction) {
+      try {
+        await transaction.rollback();
+      } catch (rollbackError) {
+        console.error("Withdrawal rollback error:", rollbackError);
+      }
+    }
+
     console.error("Create withdrawal error:", error);
-    res.status(500).json({
+
+    return res.status(500).json({
       success: false,
-      message: "Failed to create withdrawal",
+      message: "Failed to create withdrawal request",
     });
   }
 };

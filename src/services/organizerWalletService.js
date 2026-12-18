@@ -1,77 +1,93 @@
-const { Op, Sequelize } = require('sequelize');
-const { Event, Order, Withdrawal } = require('../config/models');
 
-exports.getOrganizerWallet = async (organizerId) => {
+const { Op, Sequelize } = require("sequelize");
+
+const {
+  Event,
+  Order,
+  Withdrawal,
+} = require("../config/models");
+
+exports.getOrganizerWallet = async (organizerId, options = {}) => {
+  const { transaction } = options;
+
   try {
-    // 1️⃣ Get organizer events
+    // 1. Get events belonging to this organizer.
     const events = await Event.findAll({
-      where: { user_id: organizerId },
-      attributes: ['id'],
-      raw: true
+      where: {
+        organizer_id: organizerId,
+      },
+      attributes: ["id"],
+      raw: true,
+      transaction,
     });
 
-    const eventIds = events.map(e => e.id);
+    const eventIds = events.map((event) => event.id);
 
-    // No events = empty wallet
-    if (!eventIds.length) {
-      return {
-        total_revenue: 0,
-        platform_fee: 0,
-        net_earnings: 0,
-        withdrawn_amount: 0,
-        pending_amount: 0,
-        available_balance: 0
-      };
+    // 2. Calculate revenue from paid orders only.
+    let totalRevenue = 0;
+
+    if (eventIds.length > 0) {
+      const revenueResult = await Order.findOne({
+        attributes: [
+          [
+            Sequelize.fn(
+              "COALESCE",
+              Sequelize.fn("SUM", Sequelize.col("total_price")),
+              0,
+            ),
+            "total_revenue",
+          ],
+        ],
+
+        where: {
+          event_id: {
+            [Op.in]: eventIds,
+          },
+          status: "PAID",
+        },
+
+        raw: true,
+        transaction,
+      });
+
+      totalRevenue = Number(revenueResult?.total_revenue || 0);
     }
 
-    // 2️⃣ Total revenue from PAID orders
-    const revenueResult = await Order.findOne({
-      attributes: [
-        [
-          Sequelize.fn(
-            'COALESCE',
-            Sequelize.fn('SUM', Sequelize.col('total_price')),
-            0
-          ),
-          'total_revenue'
-        ]
-      ],
-      where: {
-        event_id: { [Op.in]: eventIds },
-        status: 'PAID'
-      },
-      raw: true
-    });
+    // 3. Existing platform fee assumption.
+    // The 10% rate requires separate business-policy approval.
+    const platformFee =
+      Math.round(totalRevenue * 0.1 * 100) / 100;
 
-    const totalRevenue = Number(revenueResult?.total_revenue || 0);
-
-    // 3️⃣ Platform fee (10%)
-    const platformFee = Math.round(totalRevenue * 0.1);
-
-    // 4️⃣ Net earnings
+    // 4. Net earnings.
     const netEarnings = totalRevenue - platformFee;
 
-    // 5️⃣ Withdrawn amount (APPROVED)
-    const withdrawnAmount =
-      (await Withdrawal.sum('amount', {
-        where: {
-          organizer_id: organizerId,
-          status: 'APPROVED'
-        }
-      })) || 0;
+    // 5. Approved withdrawals.
+    const withdrawnResult = await Withdrawal.sum("amount", {
+      where: {
+        organizer_id: organizerId,
+        status: "approved",
+      },
+      transaction,
+    });
 
-    // 6️⃣ Pending withdrawals
-    const pendingAmount =
-      (await Withdrawal.sum('amount', {
-        where: {
-          organizer_id: organizerId,
-          status: 'PENDING'
-        }
-      })) || 0;
+    const withdrawnAmount = Number(withdrawnResult || 0);
 
-    // 7️⃣ Available balance
-    const availableBalance =
-      netEarnings - withdrawnAmount - pendingAmount;
+    // 6. Pending withdrawals.
+    const pendingResult = await Withdrawal.sum("amount", {
+      where: {
+        organizer_id: organizerId,
+        status: "pending",
+      },
+      transaction,
+    });
+
+    const pendingAmount = Number(pendingResult || 0);
+
+    // 7. Available balance.
+    const availableBalance = Math.max(
+      0,
+      netEarnings - withdrawnAmount - pendingAmount,
+    );
 
     return {
       total_revenue: totalRevenue,
@@ -79,11 +95,10 @@ exports.getOrganizerWallet = async (organizerId) => {
       net_earnings: netEarnings,
       withdrawn_amount: withdrawnAmount,
       pending_amount: pendingAmount,
-      available_balance: availableBalance < 0 ? 0 : availableBalance
+      available_balance: availableBalance,
     };
-
   } catch (error) {
-    console.error('❌ Wallet service error:', error);
-    throw error; // VERY IMPORTANT
+    console.error("Organizer wallet service error:", error);
+    throw error;
   }
 };

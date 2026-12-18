@@ -56,6 +56,7 @@ async function getUserProfile(req, res, next) {
         "full_name",
         "email",
         "phone",
+        "role",
         "city_id",
         "profile_image",
       ],

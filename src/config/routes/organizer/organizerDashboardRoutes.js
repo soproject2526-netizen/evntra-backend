@@ -2,45 +2,60 @@ const express = require("express");
 const router = express.Router();
 
 const organizerDashboardController = require("../../controllers/organizerDashboardController");
-const authMiddleware = require("../../../middleware/authMiddleware");
+const requireAuth = require("../../../middleware/requireAuth");
 const organizerOnly = require("../../../middleware/organizerOnly");
 
-// 🔐 Auth first
-router.use(authMiddleware);
-
-// 🔐 Organizer check
+// All Organizer Dashboard routes require authentication
+// and the current database role must be organizer.
+router.use(requireAuth);
 router.use(organizerOnly);
 
-// Dashboard
-router.get("/overview", organizerDashboardController.getDashboardOverview);
-router.get("/events", organizerDashboardController.getOrganizerEvents);
-router.get("/bookings", organizerDashboardController.getOrganizerBookings);
+// Dashboard overview
+router.get(
+  "/overview",
+  organizerDashboardController.getDashboardOverview
+);
 
-// Event drill-down
+// Organizer events
+router.get(
+  "/events",
+  organizerDashboardController.getOrganizerEvents
+);
+
+// All organizer bookings
+router.get(
+  "/bookings",
+  organizerDashboardController.getOrganizerBookings
+);
+
+// Bookings for a particular event
 router.get(
   "/event/:eventId/bookings",
-  organizerDashboardController.getEventBookings,
+  organizerDashboardController.getEventBookings
 );
 
-// Revenue
-router.get("/revenue", organizerDashboardController.getOrganizerRevenue);
+// Organizer revenue and wallet
+router.get(
+  "/revenue",
+  organizerDashboardController.getOrganizerRevenue
+);
 
-// Withdrawals
+// Withdrawal summary
 router.get(
   "/withdrawals/summary",
-  authMiddleware,
-  organizerOnly,
-  organizerDashboardController.getWithdrawalsSummary,
+  organizerDashboardController.getWithdrawalsSummary
 );
 
-// router.post(
-//   '/withdrawals',
-//   authMiddleware,
-//   organizerOnly,
-//   organizerDashboardController.createWithdrawal
-// );
-router.get("/withdrawals", organizerDashboardController.getWithdrawals);
-// router.post('/withdrawals', organizerDashboardController.createWithdrawal);
-router.post("/withdrawals", organizerDashboardController.createWithdrawal);
+// Withdrawal history
+router.get(
+  "/withdrawals",
+  organizerDashboardController.getWithdrawals
+);
+
+// Create withdrawal request
+router.post(
+  "/withdrawals",
+  organizerDashboardController.createWithdrawal
+);
 
 module.exports = router;

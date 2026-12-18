@@ -181,6 +181,17 @@ safeHasMany(db.User, db.Message, {
   as: "messages",
 });
 
+/*
+ * ============================================================
+ * USER -> WITHDRAWALS
+ * ============================================================
+ */
+
+safeHasMany(db.User, db.Withdrawal, {
+  foreignKey: "organizer_id",
+  as: "withdrawals",
+});
+
 // User belongs to selected City.
 safeBelongsTo(db.User, db.City, {
   foreignKey: "city_id",
@@ -263,6 +274,17 @@ safeBelongsToMany(db.Subcategory, db.Event, {
  */
 
 safeBelongsTo(db.Event, db.User, {
+  foreignKey: "organizer_id",
+  as: "organizer",
+});
+
+/*
+ * ============================================================
+ * WITHDRAWAL -> ORGANIZER
+ * ============================================================
+ */
+
+safeBelongsTo(db.Withdrawal, db.User, {
   foreignKey: "organizer_id",
   as: "organizer",
 });

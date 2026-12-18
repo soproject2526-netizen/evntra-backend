@@ -1,0 +1,173 @@
+const { sequelize } = require("./models");
+
+// Creates only tables that are missing from the database.
+// Plain `CREATE TABLE IF NOT EXISTS` statements are used (instead of
+// `Model.sync`) because Sequelize sync would try to add foreign keys whose
+// column types differ from the existing legacy tables.
+const CREATE_TABLE_STATEMENTS = [
+  {
+    label: "orders",
+    sql: `
+      CREATE TABLE IF NOT EXISTS \`orders\` (
+        \`id\` INT NOT NULL AUTO_INCREMENT,
+        \`event_id\` INT NOT NULL,
+        \`customer_id\` INT NOT NULL,
+        \`ticket_type\` ENUM('VIP', 'GENERAL') NOT NULL,
+        \`quantity\` INT NOT NULL,
+        \`price_per_ticket\` DECIMAL(10, 2) NOT NULL,
+        \`total_price\` DECIMAL(10, 2) NOT NULL,
+        \`status\` ENUM('PENDING', 'PAID', 'FAILED') NOT NULL DEFAULT 'PENDING',
+        \`created_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`updated_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`id\`),
+        KEY \`orders_event_id\` (\`event_id\`),
+        KEY \`orders_customer_id\` (\`customer_id\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `,
+  },
+  {
+    label: "payments",
+    sql: `
+      CREATE TABLE IF NOT EXISTS \`payments\` (
+        \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        \`order_id\` INT NOT NULL,
+        \`amount\` DECIMAL(10, 2) NOT NULL,
+        \`currency\` VARCHAR(10) NOT NULL DEFAULT 'INR',
+        \`payment_method\` VARCHAR(50) NOT NULL,
+        \`payment_sub_method\` VARCHAR(50) NULL,
+        \`status\` ENUM('PENDING', 'SUCCESS', 'FAILED') NOT NULL DEFAULT 'PENDING',
+        \`gateway_order_id\` VARCHAR(100) NULL,
+        \`gateway_payment_id\` VARCHAR(100) NULL,
+        \`gateway_signature\` VARCHAR(255) NULL,
+        \`transaction_id\` VARCHAR(150) NULL,
+        \`failure_reason\` VARCHAR(500) NULL,
+        \`created_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`updated_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`id\`),
+        UNIQUE KEY \`payments_gateway_payment_id_unique\` (\`gateway_payment_id\`),
+        KEY \`payments_order_id\` (\`order_id\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `,
+  },
+  {
+    label: "event_tickets",
+    sql: `
+      CREATE TABLE IF NOT EXISTS \`event_tickets\` (
+        \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        \`event_id\` BIGINT UNSIGNED NOT NULL,
+        \`ticket_type\` ENUM('VIP', 'GENERAL') NOT NULL,
+        \`price\` DECIMAL(10, 2) NOT NULL,
+        \`quantity\` INT NOT NULL,
+        PRIMARY KEY (\`id\`),
+        KEY \`event_tickets_event_id\` (\`event_id\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `,
+  },
+  {
+    label: "withdrawals",
+    sql: `
+      CREATE TABLE IF NOT EXISTS \`withdrawals\` (
+        \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        \`organizer_id\` INT NOT NULL,
+        \`amount\` DECIMAL(10, 2) NOT NULL,
+        \`status\` ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
+        \`requested_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`id\`),
+        KEY \`withdrawals_organizer_id\` (\`organizer_id\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `,
+  },
+  {
+    label: "invites",
+    sql: `
+      CREATE TABLE IF NOT EXISTS \`invites\` (
+        \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        \`sender_id\` INT NOT NULL,
+        \`receiver_id\` INT NOT NULL,
+        \`event_id\` BIGINT UNSIGNED NULL,
+        \`status\` ENUM('sent', 'accepted', 'rejected') NOT NULL DEFAULT 'sent',
+        \`created_at\` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`id\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `,
+  },
+  {
+    label: "reviews",
+    sql: `
+      CREATE TABLE IF NOT EXISTS \`reviews\` (
+        \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        \`user_id\` BIGINT UNSIGNED NOT NULL,
+        \`event_id\` BIGINT UNSIGNED NOT NULL,
+        \`organizer_id\` BIGINT UNSIGNED NOT NULL,
+        \`rating\` INT NOT NULL,
+        \`comment\` TEXT NOT NULL,
+        \`is_anonymous\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`created_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`updated_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`id\`),
+        UNIQUE KEY \`reviews_user_id_event_id_unique\` (\`user_id\`, \`event_id\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `,
+  },
+];
+
+async function ensureColumn(table, column, definition) {
+  const [rows] = await sequelize.query(
+    `SELECT COUNT(*) AS total
+       FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = ?
+        AND COLUMN_NAME = ?`,
+    { replacements: [table, column] },
+  );
+
+  const exists = Number(rows?.[0]?.total || 0) > 0;
+  if (!exists) {
+    await sequelize.query(
+      `ALTER TABLE \`${table}\` ADD COLUMN \`${column}\` ${definition}`,
+    );
+  }
+}
+
+async function ensureSchema() {
+  const failures = [];
+
+  for (const { label, sql } of CREATE_TABLE_STATEMENTS) {
+    try {
+      await sequelize.query(sql);
+    } catch (error) {
+      failures.push(label);
+      console.error(`Schema check failed for ${label}:`, error.message);
+    }
+  }
+
+  // Columns used by the organizer KYC model that may be missing on older
+  // databases.
+  const kycColumns = [
+    ["organizer_kyc", "aadhar_format", "VARCHAR(20) NULL"],
+    ["organizer_kyc", "pan_format", "VARCHAR(20) NULL"],
+    ["organizer_kyc", "verification_video_format", "VARCHAR(20) NULL"],
+  ];
+
+  for (const [table, column, definition] of kycColumns) {
+    try {
+      await ensureColumn(table, column, definition);
+    } catch (error) {
+      failures.push(`${table}.${column}`);
+      console.error(
+        `Schema check failed for ${table}.${column}:`,
+        error.message,
+      );
+    }
+  }
+
+  if (failures.length > 0) {
+    console.error(
+      `Schema bootstrap completed with failures: ${failures.join(", ")}`,
+    );
+  } else {
+    console.log("✅ Database schema is ready");
+  }
+}
+
+module.exports = ensureSchema;

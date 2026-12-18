@@ -164,9 +164,10 @@ async function signup(req, res, next) {
         last_name: user.last_name,
         full_name: user.full_name,
         email: user.email,
-        city_id: user.city_id,
         phone: user.phone,
+        city_id: user.city_id,
         profile_image: user.profile_image,
+        role: user.role,
       },
       token,
     });
@@ -194,9 +195,13 @@ async function signin(req, res, next) {
       token,
       user: {
         id: user.id,
+        first_name: user.first_name,
+        last_name: user.last_name,
         full_name: user.full_name,
         email: user.email,
+        phone: user.phone,
         city_id: user.city_id,
+        profile_image: user.profile_image,
         role: user.role
       }
     });

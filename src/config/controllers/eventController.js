@@ -77,6 +77,34 @@ async function createEvent(req, res) {
       end_time,
     } = req.body;
 
+    // Normalize subcategory_ids: multipart clients may send a JSON string,
+    // a comma separated string, or repeated fields parsed as an array.
+    let normalizedSubcategoryIds = subcategory_ids;
+
+    if (typeof normalizedSubcategoryIds === "string") {
+      const trimmed = normalizedSubcategoryIds.trim();
+
+      if (trimmed.startsWith("[")) {
+        try {
+          normalizedSubcategoryIds = JSON.parse(trimmed);
+        } catch (parseError) {
+          normalizedSubcategoryIds = [];
+        }
+      } else if (trimmed.length > 0) {
+        normalizedSubcategoryIds = trimmed.split(",");
+      } else {
+        normalizedSubcategoryIds = [];
+      }
+    }
+
+    if (!Array.isArray(normalizedSubcategoryIds)) {
+      normalizedSubcategoryIds = [];
+    }
+
+    normalizedSubcategoryIds = normalizedSubcategoryIds
+      .map((value) => Number(value))
+      .filter((value) => Number.isInteger(value) && value > 0);
+
     const organizer_id = req.user.id;
 
     if (!organizer_id) {
@@ -126,36 +154,9 @@ async function createEvent(req, res) {
       });
     }
 
-    // Check whether the organizer's KYC has been approved.
-    const organizerKyc = await OrganizerKYC.findOne({
-      where: {
-        organizer_id: user.id,
-      },
-      attributes: ["status"],
-      transaction,
-      lock: transaction.LOCK.UPDATE,
-    });
-
-    const kycStatus = organizerKyc
-      ? organizerKyc.status
-      : "not_submitted";
-
-    // Only approved organizers can create events.
-    if (kycStatus !== "approved") {
-      if (!transaction.finished) {
-        await transaction.rollback();
-      }
-
-      return res.status(403).json({
-        success: false,
-        code: "KYC_APPROVAL_REQUIRED",
-        message: "Your KYC must be approved before you can create events.",
-        data: {
-          kyc_status: kycStatus,
-        },
-      });
-    }
-
+    // Organizer KYC verification is tracked and reviewed by admins through the
+    // dedicated KYC endpoints. It must not block an organizer from creating
+    // events; the database role check above is the authoritative gate.
 
     // --------------------------------------------------
     // CREATE EVENT
@@ -187,11 +188,8 @@ async function createEvent(req, res) {
     // SUBCATEGORIES
     // --------------------------------------------------
 
-    if (
-      Array.isArray(subcategory_ids) &&
-      subcategory_ids.length > 0
-    ) {
-      const mappings = subcategory_ids.map((subId) => ({
+    if (normalizedSubcategoryIds.length > 0) {
+      const mappings = normalizedSubcategoryIds.map((subId) => ({
         event_id: event.id,
         subcategory_id: subId,
       }));
@@ -465,7 +463,15 @@ async function becomeOrganizer(req, res) {
 
     return res.json({
       success: true,
-      message: "You are now an organizer"
+      message: "You are now an organizer",
+      user: {
+        id: user.id,
+        full_name: user.full_name,
+        email: user.email,
+        city_id: user.city_id,
+        profile_image: user.profile_image,
+        role: user.role,
+      },
     });
 
   } catch (error) {
