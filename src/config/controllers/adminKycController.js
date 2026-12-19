@@ -1,5 +1,6 @@
 
 const { OrganizerKYC, User, sequelize } = require("../models");
+const notificationService = require("../../services/notificationService");
 const cloudinary = require("../cloudinary");
 
 const KYC_FOLDER = "envenza/kyc";
@@ -251,6 +252,16 @@ exports.approveKyc = async (req, res) => {
 
     await transaction.commit();
 
+    await notificationService.notifySafely({
+      userId: organizerId,
+      type: notificationService.NOTIFICATION_TYPES.KYC_APPROVED,
+      title: "KYC Approved",
+      message:
+        "Your KYC verification has been approved. You can now create and publish events.",
+      referenceType: "KYC",
+      referenceId: kyc.id,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Organizer KYC approved successfully.",
@@ -376,6 +387,15 @@ exports.rejectKyc = async (req, res) => {
     );
 
     await transaction.commit();
+
+    await notificationService.notifySafely({
+      userId: organizerId,
+      type: notificationService.NOTIFICATION_TYPES.KYC_REJECTED,
+      title: "KYC Needs Attention",
+      message: `Your KYC verification was rejected. Reason: ${rejectionReason}. Please update and resubmit your documents.`,
+      referenceType: "KYC",
+      referenceId: kyc.id,
+    });
 
     return res.status(200).json({
       success: true,

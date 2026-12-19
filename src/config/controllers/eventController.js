@@ -1,4 +1,5 @@
 const { Event, EventMedia, EventSubcategory, User, OrganizerKYC } = require('../models');
+const notificationService = require('../../services/notificationService');
 const cloudinary = require("../cloudinary");
 const { Readable } = require("stream");
 const fs = require('fs');
@@ -347,6 +348,15 @@ async function createEvent(req, res) {
       original_filename:
         m.original_filename,
     }));
+
+    await notificationService.notifySafely({
+      userId: organizer_id,
+      type: notificationService.NOTIFICATION_TYPES.EVENT_CREATED,
+      title: "Event Created",
+      message: `Your event "${event.title}" has been created and published.`,
+      referenceType: "EVENT",
+      referenceId: event.id,
+    });
 
     // --------------------------------------------------
     // SUCCESS RESPONSE
@@ -715,6 +725,15 @@ async function updateEventMedia(req, res) {
     console.log(
       `✅ ${mediaEntries.length} MEDIA FILE(S) SAVED SUCCESSFULLY`
     );
+
+    await notificationService.notifySafely({
+      userId: event.organizer_id,
+      type: notificationService.NOTIFICATION_TYPES.EVENT_UPDATED,
+      title: "Event Updated",
+      message: `Media for "${event.title}" was updated successfully.`,
+      referenceType: "EVENT",
+      referenceId: event.id,
+    });
 
     return res.status(201).json({
       success: true,

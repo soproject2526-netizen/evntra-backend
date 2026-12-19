@@ -19,7 +19,7 @@ module.exports = (sequelize, DataTypes) => {
     capacity: { type: DataTypes.INTEGER, defaultValue: 0 },
     start_time: { type: DataTypes.DATE },
     end_time: { type: DataTypes.DATE },
-    status: { type: DataTypes.ENUM('draft', 'published', 'cancelled'), defaultValue: 'published' }
+    status: { type: DataTypes.ENUM('draft', 'published', 'cancelled', 'completed'), defaultValue: 'published' }
   }, {
     tableName: 'events',
     underscored: true,

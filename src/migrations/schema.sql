@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS events (
   capacity INT DEFAULT 0,
   start_time DATETIME NULL,
   end_time DATETIME NULL,
-  status ENUM('draft','published','cancelled') DEFAULT 'published',
+  status ENUM('draft','published','cancelled','completed') DEFAULT 'published',
   likes_count INT DEFAULT 0,
   comments_count INT DEFAULT 0,
   views_count INT DEFAULT 0,
@@ -186,12 +186,15 @@ CREATE TABLE IF NOT EXISTS messages (
 -- NOTIFICATIONS
 CREATE TABLE IF NOT EXISTS notifications (
   id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-  user_id BIGINT UNSIGNED NOT NULL,
-  title VARCHAR(255),
-  body TEXT,
-  is_read TINYINT(1) DEFAULT 0,
-  meta JSON DEFAULT NULL,
+  user_id INT NOT NULL,
+  type VARCHAR(50) NOT NULL,
+  title VARCHAR(255) NOT NULL,
+  message TEXT NOT NULL,
+  reference_type VARCHAR(50) DEFAULT NULL,
+  reference_id BIGINT DEFAULT NULL,
+  is_read TINYINT(1) NOT NULL DEFAULT 0,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT fk_notification_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 

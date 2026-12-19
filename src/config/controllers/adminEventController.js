@@ -3,9 +3,12 @@ const { Op } = require("sequelize");
 
 const {
   Event,
+  Order,
+  Review,
   User,
   EventMedia,
 } = require("../models");
+const notificationService = require("../../services/notificationService");
 
 // ============================================================
 // CONSTANTS
@@ -15,6 +18,7 @@ const ALLOWED_EVENT_STATUSES = [
   "draft",
   "published",
   "cancelled",
+  "completed",
 ];
 
 const DEFAULT_PAGE = 1;
@@ -402,6 +406,98 @@ async function updateEventStatus(req, res, next) {
 
     await transaction.commit();
     transaction = null;
+
+    // Notify affected users after the status change is committed.
+    try {
+      const types = notificationService.NOTIFICATION_TYPES;
+      const eventTitle = event.title || "your event";
+      const notifications = [];
+
+      if (status === "cancelled" || status === "completed") {
+        const paidOrders = await Order.findAll({
+          where: { event_id: eventId, status: "PAID" },
+          attributes: ["id", "customer_id"],
+        });
+
+        if (status === "cancelled") {
+          notifications.push({
+            userId: event.organizer_id,
+            type: types.EVENT_CANCELLED,
+            title: "Event Cancelled",
+            message: `Your event "${eventTitle}" has been cancelled.`,
+            referenceType: "EVENT",
+            referenceId: eventId,
+          });
+
+          paidOrders.forEach((order) => {
+            notifications.push({
+              userId: order.customer_id,
+              type: types.BOOKING_CANCELLED,
+              title: "Booking Cancelled",
+              message: `Your booking for "${eventTitle}" was cancelled because the event was cancelled.`,
+              referenceType: "BOOKING",
+              referenceId: order.id,
+            });
+          });
+        } else {
+          paidOrders.forEach((order) => {
+            notifications.push({
+              userId: order.customer_id,
+              type: types.BOOKING_COMPLETED,
+              title: "Booking Completed",
+              message: `Your booking for "${eventTitle}" is complete. Thank you for attending!`,
+              referenceType: "BOOKING",
+              referenceId: order.id,
+            });
+          });
+
+          const customerIds = [
+            ...new Set(paidOrders.map((order) => Number(order.customer_id))),
+          ];
+
+          if (customerIds.length > 0) {
+            const existingReviews = await Review.findAll({
+              where: {
+                event_id: eventId,
+                user_id: { [Op.in]: customerIds },
+              },
+              attributes: ["user_id"],
+            });
+            const reviewedIds = new Set(
+              existingReviews.map((review) => Number(review.user_id))
+            );
+
+            customerIds.forEach((userId) => {
+              if (reviewedIds.has(userId)) return;
+              notifications.push({
+                userId,
+                type: types.REVIEW_REQUEST,
+                title: "Share Your Feedback",
+                message: `How was "${eventTitle}"? Leave a review to help others discover great events.`,
+                referenceType: "EVENT",
+                referenceId: eventId,
+              });
+            });
+          }
+        }
+      } else if (status === "published" || status === "draft") {
+        notifications.push({
+          userId: event.organizer_id,
+          type: types.EVENT_UPDATED,
+          title: "Event Status Updated",
+          message: `Your event "${eventTitle}" is now ${status}.`,
+          referenceType: "EVENT",
+          referenceId: eventId,
+        });
+      }
+
+      await notificationService.notifyManySafely(notifications);
+    } catch (notificationError) {
+      console.error(
+        "Event status notifications failed:",
+        notificationError.message || notificationError
+      );
+    }
 
     return res.status(200).json({
       success: true,

@@ -109,6 +109,25 @@ const CREATE_TABLE_STATEMENTS = [
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     `,
   },
+  {
+    label: "notifications",
+    sql: `
+      CREATE TABLE IF NOT EXISTS \`notifications\` (
+        \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        \`user_id\` INT NOT NULL,
+        \`type\` VARCHAR(50) NOT NULL DEFAULT 'GENERAL',
+        \`title\` VARCHAR(255) NOT NULL,
+        \`message\` TEXT NOT NULL,
+        \`reference_type\` VARCHAR(50) NULL,
+        \`reference_id\` BIGINT NULL,
+        \`is_read\` TINYINT(1) NOT NULL DEFAULT 0,
+        \`created_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        \`updated_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`id\`),
+        KEY \`idx_notifications_user\` (\`user_id\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `,
+  },
 ];
 
 async function ensureColumn(table, column, definition) {
@@ -159,6 +178,88 @@ async function ensureSchema() {
         error.message,
       );
     }
+  }
+
+  // Columns required by the Notification model. Older databases may still
+  // have the legacy (title/body/meta) notifications table.
+  const notificationColumns = [
+    ["type", "VARCHAR(50) NOT NULL DEFAULT 'GENERAL'"],
+    ["title", "VARCHAR(255) NULL"],
+    ["message", "TEXT NULL"],
+    ["reference_type", "VARCHAR(50) NULL"],
+    ["reference_id", "BIGINT NULL"],
+    ["is_read", "TINYINT(1) NOT NULL DEFAULT 0"],
+    ["created_at", "TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP"],
+    [
+      "updated_at",
+      "TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP",
+    ],
+  ];
+
+  for (const [column, definition] of notificationColumns) {
+    try {
+      await ensureColumn("notifications", column, definition);
+    } catch (error) {
+      failures.push(`notifications.${column}`);
+      console.error(
+        `Schema check failed for notifications.${column}:`,
+        error.message,
+      );
+    }
+  }
+
+  try {
+    const [notificationSourceColumns] = await sequelize.query(
+      `SELECT COLUMN_NAME AS name
+         FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'notifications'
+          AND COLUMN_NAME IN ('body', 'message')`,
+    );
+    const names = (notificationSourceColumns || []).map((row) => row.name);
+
+    if (names.includes("body")) {
+      await sequelize.query(
+        "UPDATE `notifications` SET `message` = COALESCE(NULLIF(`message`, ''), NULLIF(`body`, ''), 'Notification') WHERE `message` IS NULL OR `message` = ''",
+      );
+    } else {
+      await sequelize.query(
+        "UPDATE `notifications` SET `message` = 'Notification' WHERE `message` IS NULL OR `message` = ''",
+      );
+    }
+
+    await sequelize.query(
+      "UPDATE `notifications` SET `title` = 'Notification' WHERE `title` IS NULL OR `title` = ''",
+    );
+    await sequelize.query(
+      "UPDATE `notifications` SET `type` = 'GENERAL' WHERE `type` IS NULL OR `type` = ''",
+    );
+    await sequelize.query(
+      "ALTER TABLE `notifications` MODIFY COLUMN `message` TEXT NOT NULL, MODIFY COLUMN `title` VARCHAR(255) NOT NULL",
+    );
+  } catch (error) {
+    failures.push("notifications.backfill");
+    console.error("Schema check failed for notifications backfill:", error.message);
+  }
+
+  // Allow the "completed" lifecycle state on older event tables.
+  try {
+    const [columns] = await sequelize.query(
+      `SELECT COLUMN_TYPE AS column_type
+         FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE()
+          AND TABLE_NAME = 'events'
+          AND COLUMN_NAME = 'status'`,
+    );
+    const columnType = String(columns?.[0]?.column_type || "");
+    if (columnType && !columnType.includes("completed")) {
+      await sequelize.query(
+        "ALTER TABLE `events` MODIFY COLUMN `status` ENUM('draft','published','cancelled','completed') NOT NULL DEFAULT 'published'",
+      );
+    }
+  } catch (error) {
+    failures.push("events.status");
+    console.error("Schema check failed for events.status:", error.message);
   }
 
   if (failures.length > 0) {

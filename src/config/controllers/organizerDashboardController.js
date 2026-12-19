@@ -14,6 +14,7 @@ const { getRuntimeStatus } = require("../../utils/eventRuntimeStatus");
 const {
   getOrganizerWallet,
 } = require("../../services/organizerWalletService");
+const notificationService = require("../../services/notificationService");
 
 // ============================================================
 // COMMON HELPERS
@@ -59,6 +60,10 @@ const getDisplayEventStatus = (event) => {
 
   if (databaseStatus === "cancelled") {
     return "CANCELLED";
+  }
+
+  if (databaseStatus === "completed") {
+    return "COMPLETED";
   }
 
   if (databaseStatus === "published") {
@@ -727,6 +732,15 @@ exports.createWithdrawal = async (req, res) => {
 
     await transaction.commit();
     transaction = null;
+
+    await notificationService.notifySafely({
+      userId: organizerId,
+      type: notificationService.NOTIFICATION_TYPES.WITHDRAWAL_REQUESTED,
+      title: "Withdrawal Requested",
+      message: `Your withdrawal request of ₹${Number(amount).toFixed(2)} has been submitted and is pending review.`,
+      referenceType: "WITHDRAWAL",
+      referenceId: withdrawal.id,
+    });
 
     return res.status(201).json({
       success: true,

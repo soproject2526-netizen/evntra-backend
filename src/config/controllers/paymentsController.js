@@ -11,6 +11,11 @@ const {
 } = require("../enums");
 
 const {
+  notifyPaymentSuccess,
+  notifyPaymentFailed,
+} = require("../../services/paymentNotificationService");
+
+const {
   createRazorpayOrder,
   verifyPaymentSignature,
   fetchRazorpayPayment,
@@ -484,6 +489,7 @@ async function verifyRazorpayPayment(req, res, next) {
 
           attributes: [
             "id",
+            "event_id",
             "customer_id",
             "total_price",
             "status",
@@ -725,6 +731,8 @@ async function verifyRazorpayPayment(req, res, next) {
     const sequelize =
       Payment.sequelize;
 
+    let paymentCompleted = false;
+
     await sequelize.transaction(
       async (transaction) => {
         /*
@@ -834,8 +842,19 @@ async function verifyRazorpayPayment(req, res, next) {
             transaction,
           }
         );
+
+        paymentCompleted = true;
       }
     );
+
+    if (paymentCompleted) {
+      await notifyPaymentSuccess({
+        userId: payment.order.customer_id,
+        orderId: payment.order.id,
+        eventId: payment.order.event_id,
+        amount: payment.amount,
+      });
+    }
 
     /*
      * Final successful response.
@@ -951,9 +970,143 @@ async function getPaymentsByOrderId(req, res, next) {
 }
 
 
+/**
+ * POST /api/payments/:payment_id/fail
+ *
+ * Marks an authenticated customer's PENDING payment attempt as
+ * FAILED (for example after a Razorpay checkout failure) and
+ * notifies them. The order stays PENDING so the customer can retry.
+ */
+async function markPaymentFailed(req, res, next) {
+  try {
+    const customer_id = req.user?.id;
+    const paymentId = Number(req.params.payment_id);
+
+    if (!customer_id) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
+    if (!Number.isInteger(paymentId) || paymentId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid payment ID",
+      });
+    }
+
+    const failureReason = String(
+      req.body?.failure_reason || "Payment was not completed"
+    )
+      .trim()
+      .slice(0, 500);
+
+    const payment = await Payment.findOne({
+      where: { id: paymentId },
+      include: [
+        {
+          model: Order,
+          as: "order",
+          attributes: ["id", "customer_id", "total_price", "status"],
+        },
+      ],
+    });
+
+    if (!payment) {
+      return res.status(404).json({
+        success: false,
+        message: "Payment not found",
+      });
+    }
+
+    if (
+      !payment.order ||
+      Number(payment.order.customer_id) !== Number(customer_id)
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: "You are not allowed to update this payment",
+      });
+    }
+
+    if (payment.status === "FAILED") {
+      return res.json({
+        success: true,
+        message: "Payment was already marked as failed",
+        data: {
+          payment_id: payment.id,
+          order_id: payment.order_id,
+          payment_status: "FAILED",
+          order_status: payment.order.status,
+        },
+      });
+    }
+
+    if (payment.status !== "PENDING") {
+      return res.status(409).json({
+        success: false,
+        message: `Payment cannot be marked failed because its status is ${payment.status}`,
+      });
+    }
+
+    const sequelize = Payment.sequelize;
+    let markedFailed = false;
+
+    await sequelize.transaction(async (transaction) => {
+      const lockedPayment = await Payment.findOne({
+        where: { id: payment.id },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      if (!lockedPayment || lockedPayment.status === "FAILED") return;
+      if (lockedPayment.status !== "PENDING") {
+        throw new Error(
+          `Payment cannot be marked failed because its status is ${lockedPayment.status}`
+        );
+      }
+
+      await lockedPayment.update(
+        {
+          status: "FAILED",
+          failure_reason: failureReason || "Payment was not completed",
+        },
+        { transaction }
+      );
+      markedFailed = true;
+    });
+
+    if (markedFailed) {
+      await notifyPaymentFailed({
+        userId: payment.order.customer_id,
+        orderId: payment.order.id,
+        amount: payment.amount,
+        reason: failureReason,
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: "Payment marked as failed",
+      data: {
+        payment_id: payment.id,
+        order_id: payment.order_id,
+        payment_status: "FAILED",
+        order_status: payment.order.status,
+      },
+    });
+  } catch (error) {
+    console.error("Mark Payment Failed Error:", error);
+    return next(error);
+  }
+}
+
+
 module.exports = {
   createPayment,
   createRazorpayPaymentOrder,
   verifyRazorpayPayment,
+  markPaymentFailed,
   getPaymentsByOrderId,
 };

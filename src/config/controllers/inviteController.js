@@ -1,4 +1,41 @@
-const { User, Invite } = require("../models");
+const { User, Invite, Event } = require("../models");
+const notificationService = require("../../services/notificationService");
+
+const NOTIFICATION_TYPES = notificationService.NOTIFICATION_TYPES;
+
+async function buildInviteContext(senderId, eventId) {
+  const [sender, event] = await Promise.all([
+    User.findByPk(senderId, { attributes: ["id", "full_name"] }),
+    eventId
+      ? Event.findByPk(eventId, { attributes: ["id", "title"] })
+      : Promise.resolve(null),
+  ]);
+  return {
+    senderName: sender?.full_name || "Someone",
+    eventTitle: event?.title || null,
+  };
+}
+
+async function notifyInviteReceived({ senderId, receiverId, inviteId, eventId }) {
+  try {
+    const { senderName, eventTitle } = await buildInviteContext(
+      senderId,
+      eventId
+    );
+    await notificationService.notifySafely({
+      userId: receiverId,
+      type: NOTIFICATION_TYPES.INVITE_RECEIVED,
+      title: eventTitle ? "New Event Invite" : "New Invite",
+      message: eventTitle
+        ? `${senderName} invited you to "${eventTitle}".`
+        : `${senderName} sent you an invite on Eventra.`,
+      referenceType: eventId ? "EVENT" : "INVITE",
+      referenceId: eventId || inviteId,
+    });
+  } catch (error) {
+    console.error("Invite notification failed:", error.message || error);
+  }
+}
 
 // ✅ 1. Get Invite Friends List
 async function getInviteFriends(req, res, next) {
@@ -87,6 +124,13 @@ async function sendInvite(req, res, next) {
       event_id: event_id || null,
     });
 
+    await notifyInviteReceived({
+      senderId,
+      receiverId: Number(receiver_id),
+      inviteId: invite.id,
+      eventId: event_id ? Number(event_id) : null,
+    });
+
     return res.json({
       success: true,
       message: "Invite sent successfully",
@@ -110,13 +154,49 @@ async function bulkInvite(req, res, next) {
       });
     }
 
-    const invitesData = receiver_ids.map((id) => ({
-      sender_id: senderId,
-      receiver_id: id,
-      event_id: event_id || null,
-    }));
+    const invitesData = receiver_ids
+      .map((id) => Number(id))
+      .filter((id) => Number.isInteger(id) && id > 0 && id !== senderId)
+      .map((id) => ({
+        sender_id: senderId,
+        receiver_id: id,
+        event_id: event_id || null,
+      }));
 
-    await Invite.bulkCreate(invitesData);
+    if (invitesData.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "No valid receiver_ids provided",
+      });
+    }
+
+    const createdInvites = await Invite.bulkCreate(invitesData);
+
+    try {
+      const { senderName, eventTitle } = await buildInviteContext(
+        senderId,
+        event_id ? Number(event_id) : null
+      );
+      await notificationService.notifyManySafely(
+        createdInvites.map((invite) => ({
+          userId: invite.receiver_id,
+          type: NOTIFICATION_TYPES.INVITE_RECEIVED,
+          title: eventTitle ? "New Event Invite" : "New Invite",
+          message: eventTitle
+            ? `${senderName} invited you to "${eventTitle}".`
+            : `${senderName} sent you an invite on Eventra.`,
+          referenceType: event_id ? "EVENT" : "INVITE",
+          referenceId: event_id
+            ? Number(event_id)
+            : invite.id || invitesData[0].receiver_id,
+        }))
+      );
+    } catch (notificationError) {
+      console.error(
+        "Bulk invite notifications failed:",
+        notificationError.message || notificationError
+      );
+    }
 
     return res.json({
       success: true,
@@ -165,9 +245,128 @@ async function getMyInvites(req, res, next) {
   }
 }
 
+// 5. Accept or reject an invite (receiver only)
+async function respondToInvite(req, res, next, status) {
+  try {
+    const userId = req.user.id;
+    const inviteId = Number(req.params.id);
+
+    if (!Number.isInteger(inviteId) || inviteId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid invite id",
+      });
+    }
+
+    const invite = await Invite.findOne({
+      where: { id: inviteId, receiver_id: userId },
+    });
+
+    if (!invite) {
+      return res.status(404).json({
+        success: false,
+        message: "Invite not found",
+      });
+    }
+
+    if (invite.status !== "sent") {
+      return res.status(409).json({
+        success: false,
+        message: `Invite is already ${invite.status}`,
+      });
+    }
+
+    await invite.update({ status });
+
+    if (status === "accepted") {
+      try {
+        const [receiver, event] = await Promise.all([
+          User.findByPk(userId, { attributes: ["id", "full_name"] }),
+          invite.event_id
+            ? Event.findByPk(invite.event_id, { attributes: ["id", "title"] })
+            : Promise.resolve(null),
+        ]);
+        const receiverName = receiver?.full_name || "Your friend";
+        const eventLabel = event?.title ? ` for "${event.title}"` : "";
+        await notificationService.notifySafely({
+          userId: invite.sender_id,
+          type: NOTIFICATION_TYPES.INVITE_ACCEPTED,
+          title: "Invite Accepted",
+          message: `${receiverName} accepted your invite${eventLabel}.`,
+          referenceType: event ? "EVENT" : "INVITE",
+          referenceId: event ? event.id : invite.id,
+        });
+      } catch (notificationError) {
+        console.error(
+          "Invite accepted notification failed:",
+          notificationError.message || notificationError
+        );
+      }
+    }
+
+    return res.json({
+      success: true,
+      message: `Invite ${status} successfully`,
+      data: invite,
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function acceptInvite(req, res, next) {
+  return respondToInvite(req, res, next, "accepted");
+}
+
+async function rejectInvite(req, res, next) {
+  return respondToInvite(req, res, next, "rejected");
+}
+
+// 6. Invites received by the current user
+async function getReceivedInvites(req, res, next) {
+  try {
+    const userId = req.user.id;
+    const invites = await Invite.findAll({
+      where: { receiver_id: userId },
+      include: [
+        {
+          model: User,
+          as: "sender",
+          attributes: ["id", "full_name", "profile_image"],
+        },
+        {
+          model: Event,
+          as: "event",
+          attributes: ["id", "title"],
+        },
+      ],
+      order: [["id", "DESC"]],
+    });
+
+    return res.json({
+      success: true,
+      data: invites.map((invite) => ({
+        id: invite.id,
+        sender_id: invite.sender_id,
+        sender_name: invite.sender?.full_name || "User",
+        sender_avatar: invite.sender?.profile_image || null,
+        event_id: invite.event_id,
+        event_title: invite.event?.title || null,
+        status: invite.status,
+        created_at: invite.created_at,
+      })),
+    });
+  } catch (err) {
+    next(err);
+  }
+}
+
 module.exports = {
   getInviteFriends,
   sendInvite,
   bulkInvite,
   getMyInvites,
+  getReceivedInvites,
+  acceptInvite,
+  rejectInvite,
 };

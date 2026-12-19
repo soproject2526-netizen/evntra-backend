@@ -43,6 +43,16 @@ router.post(
   paymentController.verifyRazorpayPayment
 );
 
+/*
+ * Mark a pending payment attempt as failed after
+ * a client-side checkout failure.
+ */
+router.post(
+  "/:payment_id/fail",
+  authMiddleware,
+  paymentController.markPaymentFailed
+);
+
 
 /*
  * Get payment attempts for the authenticated

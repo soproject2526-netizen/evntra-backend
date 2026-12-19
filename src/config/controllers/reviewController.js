@@ -1,4 +1,5 @@
 const { Review, Event, User, sequelize } = require("../models");
+const notificationService = require("../../services/notificationService");
 
 // ✅ CREATE REVIEW
 async function createReview(req, res) {
@@ -69,6 +70,26 @@ async function createReview(req, res) {
     );
 
     await transaction.commit();
+
+    try {
+      const reviewer = await User.findByPk(user_id, {
+        attributes: ["id", "full_name"],
+      });
+      const reviewerName = reviewer?.full_name || "A customer";
+      await notificationService.notifySafely({
+        userId: event.organizer_id,
+        type: notificationService.NOTIFICATION_TYPES.REVIEW_RECEIVED,
+        title: "New Review Received",
+        message: `${reviewerName} rated "${event.title}" ${rating}/5. ${comment}`,
+        referenceType: "EVENT",
+        referenceId: event.id,
+      });
+    } catch (notificationError) {
+      console.error(
+        "Review notification failed:",
+        notificationError.message || notificationError
+      );
+    }
 
     return res.status(201).json({
       success: true,

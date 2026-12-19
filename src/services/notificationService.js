@@ -2,6 +2,25 @@ const { Notification } = require('../config/models');
 
 const MAX_LIMIT = 50;
 
+const NOTIFICATION_TYPES = {
+  BOOKING_CONFIRMED: 'BOOKING_CONFIRMED',
+  BOOKING_CANCELLED: 'BOOKING_CANCELLED',
+  BOOKING_COMPLETED: 'BOOKING_COMPLETED',
+  PAYMENT_SUCCESS: 'PAYMENT_SUCCESS',
+  PAYMENT_CONFIRMED: 'PAYMENT_CONFIRMED',
+  PAYMENT_FAILED: 'PAYMENT_FAILED',
+  EVENT_CREATED: 'EVENT_CREATED',
+  EVENT_UPDATED: 'EVENT_UPDATED',
+  EVENT_CANCELLED: 'EVENT_CANCELLED',
+  INVITE_RECEIVED: 'INVITE_RECEIVED',
+  INVITE_ACCEPTED: 'INVITE_ACCEPTED',
+  REVIEW_REQUEST: 'REVIEW_REQUEST',
+  REVIEW_RECEIVED: 'REVIEW_RECEIVED',
+  KYC_APPROVED: 'KYC_APPROVED',
+  KYC_REJECTED: 'KYC_REJECTED',
+  WITHDRAWAL_REQUESTED: 'WITHDRAWAL_REQUESTED',
+};
+
 const notificationService = {
   async createNotification({
     userId,
@@ -36,6 +55,36 @@ const notificationService = {
       reference_id: referenceId,
       is_read: false,
     });
+  },
+
+  // Fire-and-forget notification creation. A notification failure must never
+  // roll back or fail the business operation that triggered it.
+  async notifySafely(payload) {
+    try {
+      return await this.createNotification(payload);
+    } catch (error) {
+      console.error('Notification creation failed:', error.message || error);
+      return null;
+    }
+  },
+
+  async notifyManySafely(payloads = []) {
+    const items = (payloads || []).filter(
+      (item) => item && item.userId && item.type
+    );
+    if (items.length === 0) return [];
+    const results = await Promise.allSettled(
+      items.map((item) => this.createNotification(item))
+    );
+    results.forEach((result) => {
+      if (result.status === 'rejected') {
+        console.error(
+          'Notification creation failed:',
+          result.reason?.message || result.reason
+        );
+      }
+    });
+    return results;
   },
 
   async getNotifications(userId, page = 1, limit = 20) {
@@ -154,5 +203,7 @@ const notificationService = {
     return updatedRows;
   },
 };
+
+notificationService.NOTIFICATION_TYPES = NOTIFICATION_TYPES;
 
 module.exports = notificationService;

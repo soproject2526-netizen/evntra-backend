@@ -6,7 +6,10 @@ const {
   sequelize,
 } = require("../models");
 
-const notificationService = require("../../services/notificationService");
+const {
+  notifyPaymentSuccess,
+  notifyPaymentFailed,
+} = require("../../services/paymentNotificationService");
 
 
 /**
@@ -159,6 +162,7 @@ async function confirmSandboxPayment(req, res, next) {
           },
           attributes: [
             "id",
+            "event_id",
             "customer_id",
             "status",
             "total_price",
@@ -258,22 +262,12 @@ async function confirmSandboxPayment(req, res, next) {
        * Payment/order success must not be rolled back merely
        * because notification creation has a temporary failure.
        */
-      try {
-        await notificationService.createNotification({
-          userId: order.customer_id,
-          type: "BOOKING_CONFIRMED",
-          title: "Booking Confirmed",
-          message:
-            "Your booking has been successfully confirmed.",
-          referenceType: "BOOKING",
-          referenceId: order.id,
-        });
-      } catch (notificationError) {
-        console.error(
-          "Booking notification creation failed:",
-          notificationError
-        );
-      }
+      await notifyPaymentSuccess({
+        userId: order.customer_id,
+        orderId: order.id,
+        eventId: order.event_id,
+        amount: payment.amount,
+      });
 
       return res.json({
         success: true,
@@ -310,6 +304,13 @@ async function confirmSandboxPayment(req, res, next) {
     });
 
     await transaction.commit();
+
+    await notifyPaymentFailed({
+      userId: order.customer_id,
+      orderId: order.id,
+      amount: order.total_price,
+      reason: "Sandbox payment failed",
+    });
 
     return res.json({
       success: true,
