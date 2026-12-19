@@ -123,8 +123,11 @@ async function getDashboard(req, res, next) {
       });
     }
 
-    // 5) Attributes: include likes_count, comments_count, is_liked_by_user via subqueries
+    // 5) Attributes: include likes_count, comments_count, is_liked_by_user via subqueries.
+    // Exclude the model's own likes_count/comments_count columns so the
+    // subquery aliases do not collide with them (MySQL: Duplicate column).
     const attributes = {
+      exclude: ['likes_count', 'comments_count'],
       include: [
         [
           literal('(SELECT COUNT(1) FROM likes WHERE likes.event_id = Event.id)'),
@@ -136,7 +139,7 @@ async function getDashboard(req, res, next) {
         ],
         [
           userId
-            ? literal(`(SELECT COUNT(1) FROM likes WHERE likes.event_id = Event.id AND likes.user_id = ${Sequelize.escape(userId)})`)
+            ? literal(`(SELECT COUNT(1) FROM likes WHERE likes.event_id = Event.id AND likes.user_id = ${Event.sequelize.escape(userId)})`)
             : literal('0'),
           'is_liked_by_user'
         ]
@@ -155,7 +158,8 @@ async function getDashboard(req, res, next) {
       attributes,
       order,
       limit: limitNum,
-      offset
+      offset,
+      distinct: true
     });
 
     // 8) Map events to response shape: pick primary_media and include recommended_dimensions
@@ -205,7 +209,16 @@ async function getDashboard(req, res, next) {
         where: { user_id: userId },
         limit: 5,
         order: [['created_at', 'DESC']],
-        attributes: ['id', 'title', 'body', 'is_read', 'created_at']
+        attributes: [
+          'id',
+          'type',
+          'title',
+          'message',
+          'reference_type',
+          'reference_id',
+          'is_read',
+          'created_at',
+        ]
       });
       unreadCount = await Notification.count({ where: { user_id: userId, is_read: false } });
     }
@@ -214,10 +227,12 @@ async function getDashboard(req, res, next) {
     const selectedCityId = city_id || (user && user.preferred_city_id) || (cities.length ? cities[0].id : null);
     const citiesResp = cities.map(c => ({ id: c.id, name: c.name, slug: c.slug, is_selected: (c.id === Number(selectedCityId)) }));
 
+    const displayName = user?.full_name || user?.name || user?.first_name || 'there';
+
     // 11) Return aggregated response
     return res.json({
-      user: user ? { id: user.id, name: user.name, avatar_url: user.avatar_url } : null,
-      greeting: user ? `Hi ${user.name} 👋` : 'Hi 👋',
+      user: user ? { id: user.id, name: displayName, avatar_url: user.avatar_url || user.profile_image || null } : null,
+      greeting: user ? `Hi ${displayName} 👋` : 'Hi 👋',
       cities: citiesResp,
       categories, // includes nested subcategories
       search: { placeholder: 'Search events, e.g. "open mic", "food festival"', calendar_enabled: true },
