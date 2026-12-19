@@ -1,5 +1,5 @@
 // src/controllers/eventsController.js
-const { Op, literal, Sequelize } = require('sequelize');
+const { Op, literal } = require('sequelize');
 const {
   Event,
   EventMedia,
@@ -148,7 +148,10 @@ async function listEvents(req, res, next) {
       });
     }
 
+    // Exclude the model overrides so the computed aliases below do not
+    // collide with them (MySQL: Duplicate column name 'likes_count').
     const attributes = {
+      exclude: ['likes_count'],
       include: [
         [literal('(SELECT COUNT(1) FROM likes WHERE likes.event_id = Event.id)'), 'likes_count'],
         [
@@ -157,7 +160,7 @@ async function listEvents(req, res, next) {
             SELECT COUNT(1)
             FROM likes
             WHERE likes.event_id = Event.id
-            AND likes.user_id = ${Sequelize.escape(userId)}
+            AND likes.user_id = ${Event.sequelize.escape(userId)}
           )`)
             : literal('0'),
           'is_liked_by_user'
@@ -177,7 +180,8 @@ async function listEvents(req, res, next) {
       attributes,
       order,
       limit: limitNum,
-      offset
+      offset,
+      distinct: true
     });
 
     const eventsData = events.map(ev => {
