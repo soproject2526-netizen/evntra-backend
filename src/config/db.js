@@ -7,7 +7,9 @@ if (!process.env.DB_HOST || !process.env.DB_USER || !process.env.DB_NAME) {
   process.exit(1);
 }
 
-const rejectUnauthorized = process.env.DB_SSL_REJECT_UNAUTHORIZED !== 'false';
+const isProduction = process.env.NODE_ENV === 'production';
+const rejectUnauthorized =
+  isProduction || process.env.DB_SSL_REJECT_UNAUTHORIZED === 'true';
 
 const dialectOptions = {
   ssl: {
@@ -16,6 +18,10 @@ const dialectOptions = {
     ...(process.env.DB_SSL_CA ? { ca: process.env.DB_SSL_CA.replace(/\\n/g, '\n') } : {}),
   },
 };
+
+console.info(
+  `[db] TLS certificate verification ${rejectUnauthorized ? 'enabled' : 'disabled'} (${isProduction ? 'production' : 'local development'}).`,
+);
 
 const sequelize = new Sequelize(
   process.env.DB_NAME,

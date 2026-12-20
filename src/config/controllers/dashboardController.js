@@ -281,13 +281,25 @@ async function getCategories(req, res, next) {
 
 // GET /api/dashboard/cities
 async function getCities(req, res, next) {
+  const startedAt = Date.now();
   try {
     const cities = await City.findAll({
       order: [['name', 'ASC']],
       attributes: ['id', 'name']
     });
+    if (process.env.NODE_ENV !== 'production') {
+      console.info(
+        `[cities] loaded ${cities.length} cities in ${Date.now() - startedAt}ms`,
+      );
+    }
     res.json(cities);
   } catch (err) {
+    if (process.env.NODE_ENV !== 'production') {
+      console.error(
+        `[cities] load failed after ${Date.now() - startedAt}ms:`,
+        err.message,
+      );
+    }
     next(err);
   }
 }
