@@ -10,6 +10,7 @@ const { getEventDetail } = require("../controllers/eventDetailController");
 
 const requireAuth = require("../../middleware/requireAuth");
 const authOptional = require("../../middleware/authOptional");
+const rateLimits = require("../../middleware/rateLimits");
 
 const storage = multer.memoryStorage();
 
@@ -69,6 +70,7 @@ const upload = multer({
 router.post(
   "/",
   requireAuth,
+  rateLimits.eventCreate,
   upload.array("media", 10),
   eventController.createEvent
 );
@@ -77,6 +79,7 @@ router.post(
 router.post(
   "/become-organizer",
   requireAuth,
+  rateLimits.eventCreate,
   eventController.becomeOrganizer
 );
 
@@ -98,6 +101,7 @@ router.get(
 router.post(
   "/upload-media",
   requireAuth,
+  rateLimits.mediaUpload,
   upload.single("media"),
   eventController.uploadEventMedia
 );
@@ -106,6 +110,7 @@ router.post(
 router.put(
   "/:id",
   requireAuth,
+  rateLimits.mediaUpload,
   upload.array("media", 10),
   eventController.updateEventMedia
 );

@@ -1,6 +1,7 @@
 
 const { Op } = require("sequelize");
 const { User, OrganizerKYC } = require("../models");
+const auditLog = require("../../utils/auditLog");
 
 /*
  * GET /api/admin/organizers
@@ -10,7 +11,10 @@ const { User, OrganizerKYC } = require("../models");
  */
 exports.getOrganizers = async (req, res) => {
   try {
-    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const page = Math.min(
+      10000,
+      Math.max(1, Number.parseInt(req.query.page, 10) || 1)
+    );
     const limit = Math.min(
       100,
       Math.max(1, Number.parseInt(req.query.limit, 10) || 20)
@@ -19,16 +23,24 @@ exports.getOrganizers = async (req, res) => {
     const offset = (page - 1) * limit;
     const search = String(req.query.search || "").trim();
 
+    if (search.length > 100) {
+      return res.status(400).json({
+        success: false,
+        message: "Search text cannot exceed 100 characters.",
+      });
+    }
+
     const where = {
       role: "organizer",
     };
 
     if (search) {
+      const escapedSearch = search.replace(/[\\%_]/g, "\\$&");
       where[Op.or] = [
-        { full_name: { [Op.like]: `%${search}%` } },
-        { first_name: { [Op.like]: `%${search}%` } },
-        { last_name: { [Op.like]: `%${search}%` } },
-        { email: { [Op.like]: `%${search}%` } },
+        { full_name: { [Op.like]: `%${escapedSearch}%` } },
+        { first_name: { [Op.like]: `%${escapedSearch}%` } },
+        { last_name: { [Op.like]: `%${escapedSearch}%` } },
+        { email: { [Op.like]: `%${escapedSearch}%` } },
       ];
     }
 
@@ -108,7 +120,7 @@ exports.getOrganizers = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Admin Get Organizers Error:", error);
+    console.error("Admin Get Organizers Error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -176,6 +188,16 @@ exports.getOrganizerDetails = async (req, res) => {
 
     const data = organizer.toJSON();
 
+    auditLog({
+      actorId: req.user?.id ?? null,
+      actorRole: "admin",
+      action: "ORGANIZER_DETAILS_VIEWED",
+      targetType: "ORGANIZER",
+      targetId: organizerId,
+      outcome: "success",
+      requestId: req.headers["x-request-id"],
+    });
+
     return res.status(200).json({
       success: true,
       message: "Organizer details fetched successfully.",
@@ -212,7 +234,7 @@ exports.getOrganizerDetails = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Admin Get Organizer Details Error:", error);
+    console.error("Admin get organizer details error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,

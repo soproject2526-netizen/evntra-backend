@@ -4,6 +4,7 @@ const router = express.Router();
 
 const auth = require("../../../middleware/requireAuth");
 const uploadKycFiles = require("../../../middleware/kycUpload");
+const rateLimits = require("../../../middleware/rateLimits");
 
 const organizerKycController = require("../../controllers/organizerKycController");
 
@@ -11,6 +12,7 @@ const organizerKycController = require("../../controllers/organizerKycController
 router.post(
   "/kyc",
   auth,
+  rateLimits.kycSubmit,
   uploadKycFiles,
   organizerKycController.submitKYC
 );

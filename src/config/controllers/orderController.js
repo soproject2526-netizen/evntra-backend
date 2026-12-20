@@ -24,7 +24,8 @@ async function createOrder(req, res, next) {
   const transaction = await sequelize.transaction();
 
   try {
-    const { event_id, ticket_type, quantity } = req.body;
+    const event_id = Number(req.body?.event_id);
+    const { ticket_type, quantity } = req.body || {};
 
     const customer_id = req.user?.id;
 
@@ -37,7 +38,7 @@ async function createOrder(req, res, next) {
       });
     }
 
-    if (!event_id || !ticket_type || quantity === undefined) {
+    if (!Number.isSafeInteger(event_id) || event_id <= 0 || !ticket_type || quantity === undefined) {
       await transaction.rollback();
 
       return res.status(400).json({
@@ -47,13 +48,17 @@ async function createOrder(req, res, next) {
     }
 
     const qty = Number(quantity);
+    const MAX_TICKETS_PER_ORDER = Math.min(
+      25,
+      Math.max(1, parseInt(process.env.MAX_TICKETS_PER_ORDER || "10", 10) || 10)
+    );
 
-    if (!Number.isInteger(qty) || qty <= 0) {
+    if (!Number.isInteger(qty) || qty <= 0 || qty > MAX_TICKETS_PER_ORDER) {
       await transaction.rollback();
 
       return res.status(400).json({
         success: false,
-        message: "Quantity must be a positive integer",
+        message: `Quantity must be a positive integer up to ${MAX_TICKETS_PER_ORDER}`,
       });
     }
 
@@ -90,6 +95,35 @@ async function createOrder(req, res, next) {
       return res.status(400).json({
         success: false,
         message: "This event is not available for booking",
+      });
+    }
+
+    // Organizers cannot book their own event.
+    if (Number(event.organizer_id) === Number(customer_id)) {
+      await transaction.rollback();
+
+      return res.status(400).json({
+        success: false,
+        message: "You cannot book your own event",
+      });
+    }
+
+    // Cap unpaid bookings per customer per event to reduce inventory hoarding.
+    const pendingOrders = await Order.count({
+      where: {
+        customer_id,
+        event_id,
+        status: "PENDING",
+      },
+      transaction,
+    });
+
+    if (pendingOrders >= 5) {
+      await transaction.rollback();
+
+      return res.status(429).json({
+        success: false,
+        message: "Too many unpaid bookings for this event. Please complete or wait before retrying.",
       });
     }
 
@@ -222,10 +256,10 @@ async function createOrder(req, res, next) {
     try {
       await transaction.rollback();
     } catch (rollbackError) {
-      console.error("Order rollback error:", rollbackError);
+      console.error("Order rollback error:", rollbackError?.name || "Error");
     }
 
-    console.error("Create Order Error:", error);
+    console.error("Create Order Error:", error?.name || "Error");
 
     return next(error);
   }
@@ -293,7 +327,7 @@ async function getAllOrders(req, res, next) {
       data: orders,
     });
   } catch (error) {
-    console.error("Get All Orders Error:", error);
+    console.error("Get All Orders Error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -370,7 +404,7 @@ async function getUserBookings(req, res, next) {
       data: bookings,
     });
   } catch (error) {
-    console.error("Get User Bookings Error:", error);
+    console.error("Get User Bookings Error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -482,7 +516,7 @@ async function getUserBookingById(req, res, next) {
       data: booking,
     });
   } catch (error) {
-    console.error("Get User Booking By ID Error:", error);
+    console.error("Get User Booking By ID Error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,

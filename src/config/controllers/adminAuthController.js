@@ -2,6 +2,9 @@
 const { User } = require('../models');
 const { comparePassword } = require('../../utils/hash');
 const { signToken } = require('../../utils/jwt');
+const auditLog = require('../../utils/auditLog');
+
+const DEMO_HASH = '$2b$12$4rxP/A0mS.834hNL5.uOie0h9gjHVAoKHiTNK6aju1l/Okr6tG1bG';
 
 async function adminLogin(req, res) {
   try {
@@ -31,25 +34,33 @@ async function adminLogin(req, res) {
       ]
     });
 
-    // Do not reveal whether an email belongs to an Admin.
-    if (
-      !admin ||
-      admin.role !== 'admin' ||
-      typeof admin.password_hash !== 'string' ||
-      !/^\$2[aby]\$/.test(admin.password_hash)
-    ) {
-      return res.status(401).json({
-        success: false,
-        message: 'Invalid admin credentials.'
-      });
+    const isAdminWithHash =
+      !!admin &&
+      admin.role === 'admin' &&
+      typeof admin.password_hash === 'string' &&
+      /^\$2[aby]\$/.test(admin.password_hash);
+
+    // Equalize timing whether or not the email belongs to an Admin
+    // and do not reveal which condition failed.
+    let passwordMatches = false;
+    try {
+      passwordMatches = await comparePassword(
+        password,
+        isAdminWithHash ? admin.password_hash : DEMO_HASH
+      );
+    } catch (e) {
+      passwordMatches = false;
     }
 
-    const passwordMatches = await comparePassword(
-      password,
-      admin.password_hash
-    );
-
-    if (!passwordMatches) {
+    if (!isAdminWithHash || !passwordMatches) {
+      auditLog({
+        actorRole: 'admin',
+        action: 'ADMIN_LOGIN',
+        targetType: 'ADMIN',
+        targetId: admin?.id ?? null,
+        outcome: 'failure',
+        requestId: req.headers['x-request-id'],
+      });
       return res.status(401).json({
         success: false,
         message: 'Invalid admin credentials.'
@@ -60,6 +71,16 @@ async function adminLogin(req, res) {
       id: admin.id,
       email: admin.email,
       role: admin.role
+    });
+
+    auditLog({
+      actorId: admin.id,
+      actorRole: 'admin',
+      action: 'ADMIN_LOGIN',
+      targetType: 'ADMIN',
+      targetId: admin.id,
+      outcome: 'success',
+      requestId: req.headers['x-request-id'],
     });
 
     return res.status(200).json({
@@ -77,7 +98,7 @@ async function adminLogin(req, res) {
     });
 
   } catch (error) {
-    console.error('Admin login error:', error);
+    console.error('Admin login error:', error?.name || "Error");
 
     return res.status(500).json({
       success: false,

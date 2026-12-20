@@ -294,9 +294,7 @@ async function getCities(req, res, next) {
 
 // GET /api/dashboard/recent-events?limit=5
 async function getRecentEvents(req, res, next) {
-  try {
-    console.log('Event.associations =>', Event.associations);
-    const limit = Math.min(100, parseInt(req.query.limit || '10', 10) || 10);
+  try {    const limit = Math.min(100, parseInt(req.query.limit || '10', 10) || 10);
 
     const events = await Event.findAll({
       where: { status: 'published' },

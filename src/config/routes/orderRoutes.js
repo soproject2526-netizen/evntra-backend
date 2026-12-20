@@ -10,6 +10,7 @@ const authMiddleware = require(
   "../../middleware/authMiddleware"
 );
 const adminOnly = require("../../middleware/adminOnly");
+const rateLimits = require("../../middleware/rateLimits");
 
 
 /*
@@ -18,6 +19,7 @@ const adminOnly = require("../../middleware/adminOnly");
 router.post(
   "/",
   authMiddleware,
+  rateLimits.orderCreate,
   orderController.createOrder
 );
 

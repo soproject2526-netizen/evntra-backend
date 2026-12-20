@@ -18,9 +18,14 @@ module.exports = (err, req, res, next) => {
 
   let status = Number(err?.status) || Number(err?.statusCode) || 500;
 
-  // Log only safe details server-side; never log request bodies/tokens.
+  // Log only safe error metadata server-side; never log request bodies, tokens,
+  // PII or raw database error messages (which can echo duplicate values).
   if (status >= 500) {
-    console.error('Unhandled error:', err?.name || 'Error', err?.message || '');
+    const safeDetails = {
+      name: err?.name || 'Error',
+      code: err?.code || err?.parent?.code || undefined,
+    };
+    console.error('Unhandled error:', JSON.stringify(safeDetails));
   }
 
   const isProduction = process.env.NODE_ENV === 'production';

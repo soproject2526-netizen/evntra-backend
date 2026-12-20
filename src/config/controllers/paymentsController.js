@@ -18,6 +18,7 @@ const {
 const {
   createRazorpayOrder,
   verifyPaymentSignature,
+  verifyWebhookSignature,
   fetchRazorpayPayment,
   fetchRazorpayOrder,
   razorpayKeyId,
@@ -135,7 +136,7 @@ async function createPayment(req, res, next) {
       },
     });
   } catch (error) {
-    console.error("Create Payment Error:", error);
+    console.error("Create Payment Error:", error?.name || "Error");
 
     return next(error);
   }
@@ -1097,7 +1098,246 @@ async function markPaymentFailed(req, res, next) {
       },
     });
   } catch (error) {
-    console.error("Mark Payment Failed Error:", error);
+    console.error("Mark Payment Failed Error:", error?.name || "Error");
+    return next(error);
+  }
+}
+
+
+/**
+ * POST /api/payments/razorpay/webhook
+ *
+ * Server-to-server Razorpay webhook receiver.
+ * - Verifies the HMAC signature against the raw request body.
+ * - Re-verifies captured payments with the Razorpay API.
+ * - Applies state changes inside one transaction with row locks.
+ * - Idempotent: repeated deliveries do not double-credit or re-notify.
+ */
+async function razorpayWebhook(req, res, next) {
+  try {
+    const signature = req.headers["x-razorpay-signature"];
+
+    if (!verifyWebhookSignature({ rawBody: req.rawBody, signature })) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid webhook signature",
+      });
+    }
+
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    const eventName = typeof body.event === "string" ? body.event : "";
+    const entity = body.payload?.payment?.entity;
+
+    if (
+      !["payment.captured", "payment.failed", "order.paid"].includes(eventName) ||
+      !entity ||
+      typeof entity !== "object"
+    ) {
+      return res.status(200).json({ success: true, message: "Event ignored" });
+    }
+
+    const gatewayPaymentId = String(entity.id || "").trim();
+    const gatewayOrderId = String(entity.order_id || "").trim();
+
+    if (
+      !gatewayPaymentId ||
+      !gatewayOrderId ||
+      gatewayPaymentId.length > 100 ||
+      gatewayOrderId.length > 100
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid webhook payload",
+      });
+    }
+
+    const paymentLookup = await Payment.findOne({
+      where: { gateway_order_id: gatewayOrderId },
+      attributes: ["id", "order_id", "amount", "currency", "status", "gateway_payment_id"],
+      include: [
+        {
+          model: Order,
+          as: "order",
+          attributes: ["id", "event_id", "customer_id", "total_price", "status"],
+        },
+      ],
+    });
+
+    // Unknown gateway order: acknowledge so Razorpay does not retry forever.
+    if (!paymentLookup || !paymentLookup.order) {
+      return res.status(200).json({ success: true, message: "No matching payment" });
+    }
+
+    if (eventName === "payment.failed") {
+      const rawReason =
+        entity.error_description ||
+        entity.error_reason ||
+        entity.error?.description ||
+        "Payment failed at gateway";
+      const failureReason = String(rawReason).trim().slice(0, 500) || "Payment failed at gateway";
+
+      let markedFailed = false;
+
+      await Payment.sequelize.transaction(async (transaction) => {
+        const lockedPayment = await Payment.findOne({
+          where: { id: paymentLookup.id },
+          transaction,
+          lock: transaction.LOCK.UPDATE,
+        });
+
+        if (!lockedPayment || lockedPayment.status !== "PENDING") return;
+
+        await lockedPayment.update(
+          {
+            status: "FAILED",
+            failure_reason: failureReason,
+          },
+          { transaction }
+        );
+        markedFailed = true;
+      });
+
+      if (markedFailed) {
+        await notifyPaymentFailed({
+          userId: paymentLookup.order.customer_id,
+          orderId: paymentLookup.order.id,
+          amount: paymentLookup.amount,
+          reason: failureReason,
+        });
+      }
+
+      return res.status(200).json({ success: true, message: "Payment failure processed" });
+    }
+
+    // Captured/paid events: verify directly with Razorpay before changing state.
+    let razorpayPayment;
+    try {
+      razorpayPayment = await fetchRazorpayPayment(gatewayPaymentId);
+    } catch (fetchError) {
+      console.error("Razorpay webhook fetch failed:", fetchError?.message || "unknown");
+      return res.status(502).json({
+        success: false,
+        message: "Unable to verify payment with Razorpay",
+      });
+    }
+
+    if (
+      !razorpayPayment ||
+      String(razorpayPayment.id) !== gatewayPaymentId ||
+      String(razorpayPayment.order_id) !== gatewayOrderId ||
+      String(razorpayPayment.status || "").toLowerCase() !== "captured"
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Razorpay payment verification failed",
+      });
+    }
+
+    const expectedAmount = Math.round(Number(paymentLookup.amount) * 100);
+    if (
+      !Number.isFinite(expectedAmount) ||
+      expectedAmount <= 0 ||
+      Number(razorpayPayment.amount) !== expectedAmount
+    ) {
+      console.error("Razorpay webhook amount mismatch for payment:", paymentLookup.id);
+      return res.status(400).json({
+        success: false,
+        message: "Payment amount mismatch",
+      });
+    }
+
+    if (
+      String(razorpayPayment.currency || "").toUpperCase() !==
+      String(paymentLookup.currency || "INR").toUpperCase()
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Payment currency mismatch",
+      });
+    }
+
+    let paymentCompleted = false;
+
+    await Payment.sequelize.transaction(async (transaction) => {
+      const lockedPayment = await Payment.findOne({
+        where: { id: paymentLookup.id },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      if (!lockedPayment) return;
+
+      // Idempotent replay of an already completed payment.
+      if (lockedPayment.status === "SUCCESS") {
+        return;
+      }
+
+      if (lockedPayment.status !== "PENDING" && lockedPayment.status !== "FAILED") {
+        return;
+      }
+
+      const lockedOrder = await Order.findOne({
+        where: { id: paymentLookup.order_id },
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+
+      if (!lockedOrder) {
+        throw new Error("Associated order not found during webhook processing");
+      }
+
+      // Never mark a second payment attempt as successful for an order
+      // that was already paid by another attempt.
+      if (lockedOrder.status === "PAID") {
+        return;
+      }
+
+      if (lockedOrder.status !== "PENDING") {
+        throw new Error(
+          `Order cannot be marked PAID from webhook because its status is ${lockedOrder.status}`
+        );
+      }
+
+      if (
+        Math.round(Number(lockedOrder.total_price) * 100) !== expectedAmount
+      ) {
+        throw new Error("Order amount does not match verified payment amount");
+      }
+
+      await lockedPayment.update(
+        {
+          status: "SUCCESS",
+          gateway_payment_id: gatewayPaymentId,
+          transaction_id: gatewayPaymentId,
+          failure_reason: null,
+        },
+        { transaction }
+      );
+
+      await lockedOrder.update({ status: "PAID" }, { transaction });
+
+      paymentCompleted = true;
+    });
+
+    if (paymentCompleted) {
+      await notifyPaymentSuccess({
+        userId: paymentLookup.order.customer_id,
+        orderId: paymentLookup.order.id,
+        eventId: paymentLookup.order.event_id,
+        amount: paymentLookup.amount,
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: paymentCompleted ? "Payment captured and order paid" : "Webhook already processed",
+    });
+  } catch (error) {
+    if (error?.name === "SequelizeUniqueConstraintError") {
+      // Another request already recorded this gateway payment ID.
+      return res.status(200).json({ success: true, message: "Webhook already processed" });
+    }
+    console.error("Razorpay Webhook Error:", error?.message || "unknown");
     return next(error);
   }
 }
@@ -1109,4 +1349,5 @@ module.exports = {
   verifyRazorpayPayment,
   markPaymentFailed,
   getPaymentsByOrderId,
+  razorpayWebhook,
 };

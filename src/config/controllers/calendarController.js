@@ -5,80 +5,80 @@ const Event = db.Event;
 const City = db.City;
 const EventMedia = db.EventMedia;
 
-/**
- * Normalize to start of day
- */
 const startOfDay = (date) => {
   const d = new Date(date);
   d.setHours(0, 0, 0, 0);
   return d;
 };
 
-/**
- * Normalize to end of day
- */
 const endOfDay = (date) => {
   const d = new Date(date);
   d.setHours(23, 59, 59, 999);
   return d;
 };
 
-module.exports = {
+function parsePositiveInt(value) {
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
+}
 
+function parseDateOnly(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const d = new Date(`${value}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return null;
+  return d;
+}
+
+const MAX_RANGE_DAYS = 366;
+
+module.exports = {
   /**
    * GET /api/calendar/events
-   * Events grouped by date
    */
   async getCalendarEvents(req, res) {
     try {
       const { city_id, date_from, date_to } = req.query;
 
-      const where = {
-        status: "published",
-      };
+      const where = { status: "published" };
 
-      if (city_id) {
-        where.city_id = city_id;
+      if (city_id !== undefined) {
+        const cid = parsePositiveInt(city_id);
+        if (!cid) return res.status(400).json({ success: false, message: "Invalid city_id" });
+        where.city_id = cid;
       }
 
-      // ✅ FIX: USE start_time
-      if (date_from && date_to) {
-        where.start_time = {
-          [Op.between]: [
-            startOfDay(date_from),
-            endOfDay(date_to),
-          ],
-        };
+      if (date_from !== undefined || date_to !== undefined) {
+        const from = parseDateOnly(date_from);
+        const to = parseDateOnly(date_to);
+        if (!from || !to) {
+          return res.status(400).json({ success: false, message: "Invalid date range" });
+        }
+        const fromDay = startOfDay(from);
+        const toDay = endOfDay(to);
+        if (fromDay > toDay) {
+          return res.status(400).json({ success: false, message: "Invalid date range" });
+        }
+        if ((toDay - fromDay) / (24 * 60 * 60 * 1000) > MAX_RANGE_DAYS) {
+          return res.status(400).json({ success: false, message: "Date range too large" });
+        }
+        where.start_time = { [Op.between]: [fromDay, toDay] };
       }
 
       const events = await Event.findAll({
         where,
         include: [
-          {
-            model: City,
-            as: "city",
-            attributes: ["id", "name"],
-          },
-          {
-            model: EventMedia,
-            as: "media",
-            attributes: ["url"],
-            required: false,
-          },
+          { model: City, as: "city", attributes: ["id", "name"] },
+          { model: EventMedia, as: "media", attributes: ["url"], required: false },
         ],
         order: [["start_time", "ASC"]],
+        limit: 500,
       });
 
-      // ✅ FIX: GROUP BY start_time DATE
       const grouped = {};
 
       events.forEach((event) => {
-        const dateKey = new Date(event.start_time)
-          .toISOString()
-          .split("T")[0];
-
+        const dateKey = new Date(event.start_time).toISOString().split("T")[0];
         if (!grouped[dateKey]) grouped[dateKey] = [];
-
         grouped[dateKey].push({
           id: event.id,
           title: event.title,
@@ -88,13 +88,9 @@ module.exports = {
         });
       });
 
-      return res.status(200).json({
-        success: true,
-        data: grouped,
-      });
-
+      return res.status(200).json({ success: true, data: grouped });
     } catch (error) {
-      console.error("Calendar Events Error:", error);
+      console.error("Calendar Events Error:", error.message);
       return res.status(500).json({
         success: false,
         message: "Failed to load calendar events",
@@ -104,54 +100,48 @@ module.exports = {
 
   /**
    * GET /api/calendar/month
-   * Dates that have events
    */
   async getCalendarMonth(req, res) {
     try {
       const { month, year, city_id } = req.query;
 
-      if (!month || !year) {
-        return res.status(400).json({
-          success: false,
-          message: "Month and year are required",
-        });
+      const monthNum = Number(month);
+      const yearNum = Number(year);
+
+      if (!Number.isInteger(monthNum) || monthNum < 1 || monthNum > 12) {
+        return res.status(400).json({ success: false, message: "Invalid month" });
+      }
+      if (!Number.isInteger(yearNum) || yearNum < 2000 || yearNum > 2100) {
+        return res.status(400).json({ success: false, message: "Invalid year" });
       }
 
-      const start = new Date(year, month - 1, 1);
-      const end = new Date(year, month, 0, 23, 59, 59);
+      const start = new Date(yearNum, monthNum - 1, 1, 0, 0, 0);
+      const end = new Date(yearNum, monthNum, 0, 23, 59, 59, 999);
 
       const where = {
         status: "published",
-        start_time: {
-          [Op.between]: [start, end],
-        },
+        start_time: { [Op.between]: [start, end] },
       };
 
-      if (city_id) {
-        where.city_id = city_id;
+      if (city_id !== undefined) {
+        const cid = parsePositiveInt(city_id);
+        if (!cid) return res.status(400).json({ success: false, message: "Invalid city_id" });
+        where.city_id = cid;
       }
 
       const events = await Event.findAll({
         attributes: ["start_time"],
         where,
+        limit: 2000,
       });
 
-      // ✅ FIX
       const dates = [
-        ...new Set(
-          events.map((e) =>
-            new Date(e.start_time).toISOString().split("T")[0]
-          )
-        ),
+        ...new Set(events.map((e) => new Date(e.start_time).toISOString().split("T")[0])),
       ];
 
-      return res.status(200).json({
-        success: true,
-        dates,
-      });
-
+      return res.status(200).json({ success: true, dates });
     } catch (error) {
-      console.error("Calendar Month Error:", error);
+      console.error("Calendar Month Error:", error.message);
       return res.status(500).json({
         success: false,
         message: "Failed to load calendar month",
@@ -161,45 +151,30 @@ module.exports = {
 
   /**
    * GET /api/calendar/date/:date
-   * Events on a specific date
    */
   async getEventsByDate(req, res) {
     try {
-      const { date } = req.params;
+      const parsed = parseDateOnly(req.params.date);
+      if (!parsed) {
+        return res.status(400).json({ success: false, message: "Invalid date" });
+      }
 
       const events = await Event.findAll({
         where: {
           status: "published",
-          start_time: {
-            [Op.between]: [
-              startOfDay(date),
-              endOfDay(date),
-            ],
-          },
+          start_time: { [Op.between]: [startOfDay(parsed), endOfDay(parsed)] },
         },
         include: [
-          {
-            model: City,
-            as: "city",
-            attributes: ["name"],
-          },
-          {
-            model: EventMedia,
-            as: "media",
-            attributes: ["url"],
-            required: false,
-          },
+          { model: City, as: "city", attributes: ["name"] },
+          { model: EventMedia, as: "media", attributes: ["url"], required: false },
         ],
         order: [["start_time", "ASC"]],
+        limit: 200,
       });
 
-      return res.status(200).json({
-        success: true,
-        data: events,
-      });
-
+      return res.status(200).json({ success: true, data: events });
     } catch (error) {
-      console.error("Events By Date Error:", error);
+      console.error("Events By Date Error:", error.message);
       return res.status(500).json({
         success: false,
         message: "Failed to load events for date",

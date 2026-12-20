@@ -1,6 +1,7 @@
 
 const { Op } = require("sequelize");
 const { User, City } = require("../models");
+const auditLog = require("../../utils/auditLog");
 
 const DEFAULT_PAGE = 1;
 const DEFAULT_LIMIT = 10;
@@ -23,9 +24,9 @@ function parsePositiveInteger(value, fallback) {
 
 async function getUsers(req, res) {
   try {
-    const page = parsePositiveInteger(
-      req.query.page,
-      DEFAULT_PAGE
+    const page = Math.min(
+      10000,
+      parsePositiveInteger(req.query.page, DEFAULT_PAGE)
     );
 
     const limit = Math.min(
@@ -48,12 +49,13 @@ async function getUsers(req, res) {
       }
 
       if (search) {
+        const escapedSearch = search.replace(/[\\%_]/g, "\\$&");
         where[Op.or] = [
-          { first_name: { [Op.like]: `%${search}%` } },
-          { last_name: { [Op.like]: `%${search}%` } },
-          { full_name: { [Op.like]: `%${search}%` } },
-          { email: { [Op.like]: `%${search}%` } },
-          { phone: { [Op.like]: `%${search}%` } },
+          { first_name: { [Op.like]: `%${escapedSearch}%` } },
+          { last_name: { [Op.like]: `%${escapedSearch}%` } },
+          { full_name: { [Op.like]: `%${escapedSearch}%` } },
+          { email: { [Op.like]: `%${escapedSearch}%` } },
+          { phone: { [Op.like]: `%${escapedSearch}%` } },
         ];
       }
     }
@@ -138,7 +140,7 @@ async function getUsers(req, res) {
       data: result.rows,
     });
   } catch (error) {
-    console.error("Admin getUsers error:", error);
+    console.error("Admin getUsers error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -196,13 +198,23 @@ async function getUserDetails(req, res) {
       });
     }
 
+    auditLog({
+      actorId: req.user?.id ?? null,
+      actorRole: "admin",
+      action: "USER_DETAILS_VIEWED",
+      targetType: "USER",
+      targetId: user.id,
+      outcome: "success",
+      requestId: req.headers["x-request-id"],
+    });
+
     return res.status(200).json({
       success: true,
       message: "User details fetched successfully",
       data: user,
     });
   } catch (error) {
-    console.error("Admin getUserDetails error:", error);
+    console.error("Admin getUserDetails error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,

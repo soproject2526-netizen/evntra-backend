@@ -30,7 +30,7 @@ const getPagination = (query) => {
 
   const page =
     Number.isInteger(requestedPage) && requestedPage > 0
-      ? requestedPage
+      ? Math.min(requestedPage, 10000)
       : DEFAULT_PAGE;
 
   const limit =
@@ -95,6 +95,8 @@ const getDisplayEventStatus = (event) => {
 // GET DASHBOARD OVERVIEW
 // GET /api/organizer/dashboard/overview
 // ============================================================
+
+const auditLog = require("../../utils/auditLog");
 
 exports.getDashboardOverview = async (req, res) => {
   try {
@@ -192,7 +194,7 @@ exports.getDashboardOverview = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Organizer dashboard overview error:", error);
+    console.error("Organizer dashboard overview error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -330,7 +332,7 @@ exports.getOrganizerEvents = async (req, res) => {
       data: eventData,
     });
   } catch (error) {
-    console.error("Organizer events error:", error);
+    console.error("Organizer events error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -402,7 +404,7 @@ exports.getOrganizerBookings = async (req, res) => {
       data: bookingData,
     });
   } catch (error) {
-    console.error("Organizer bookings error:", error);
+    console.error("Organizer bookings error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -419,7 +421,14 @@ exports.getOrganizerBookings = async (req, res) => {
 exports.getEventBookings = async (req, res) => {
   try {
     const organizerId = req.user.id;
-    const eventId = req.params.eventId;
+    const eventId = Number(req.params.eventId);
+
+    if (!Number.isSafeInteger(eventId) || eventId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid event ID",
+      });
+    }
 
     const { page, limit, offset } = getPagination(req.query);
 
@@ -509,7 +518,7 @@ exports.getEventBookings = async (req, res) => {
       data: bookingData,
     });
   } catch (error) {
-    console.error("Organizer event bookings error:", error);
+    console.error("Organizer event bookings error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -545,7 +554,7 @@ exports.getOrganizerRevenue = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Organizer revenue error:", error);
+    console.error("Organizer revenue error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -610,7 +619,7 @@ exports.getWithdrawalsSummary = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Withdrawals summary error:", error);
+    console.error("Withdrawals summary error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -634,6 +643,7 @@ exports.getWithdrawals = async (req, res) => {
       order: [
         ["requested_at", "DESC"],
       ],
+      limit: 500,
     });
 
     return res.status(200).json({
@@ -641,7 +651,7 @@ exports.getWithdrawals = async (req, res) => {
       data: withdrawals,
     });
   } catch (error) {
-    console.error("Withdrawals list error:", error);
+    console.error("Withdrawals list error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -655,12 +665,75 @@ exports.getWithdrawals = async (req, res) => {
 // POST /api/organizer/dashboard/withdrawals
 // ============================================================
 
+// In-memory idempotency cache for withdrawal creation on this instance.
+// A client may send an `Idempotency-Key` header (8-128 chars); repeated
+// requests with the same key return the original response without creating
+// a duplicate withdrawal or duplicate notification.
+const withdrawalIdempotency = new Map();
+const WITHDRAWAL_IDEMPOTENCY_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_IDEMPOTENCY_ENTRIES = 5000;
+
+function getIdempotencyEntry(key) {
+  const entry = withdrawalIdempotency.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    withdrawalIdempotency.delete(key);
+    return null;
+  }
+  return entry;
+}
+
+function setIdempotencyEntry(key, payload) {
+  if (withdrawalIdempotency.size >= MAX_IDEMPOTENCY_ENTRIES) {
+    const oldestKey = withdrawalIdempotency.keys().next().value;
+    if (oldestKey) withdrawalIdempotency.delete(oldestKey);
+  }
+  withdrawalIdempotency.set(key, {
+    expiresAt: Date.now() + WITHDRAWAL_IDEMPOTENCY_TTL_MS,
+    pending: false,
+    payload,
+  });
+}
+
 exports.createWithdrawal = async (req, res) => {
   let transaction;
+  let idempotencyKey = null;
+  let rawIdempotencyKey = null;
 
   try {
     const organizerId = req.user.id;
     const rawAmount = req.body?.amount;
+
+    const headerKey = req.headers["idempotency-key"];
+    if (headerKey !== undefined) {
+      if (
+        typeof headerKey !== "string" ||
+        headerKey.length < 8 ||
+        headerKey.length > 128
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid Idempotency-Key header",
+        });
+      }
+      rawIdempotencyKey = headerKey;
+      idempotencyKey = `withdrawal:${organizerId}:${headerKey}`;
+      const existing = getIdempotencyEntry(idempotencyKey);
+      if (existing) {
+        if (existing.pending) {
+          return res.status(409).json({
+            success: false,
+            message: "A withdrawal request with this Idempotency-Key is already being processed",
+          });
+        }
+        return res.status(201).json(existing.payload);
+      }
+      withdrawalIdempotency.set(idempotencyKey, {
+        expiresAt: Date.now() + WITHDRAWAL_IDEMPOTENCY_TTL_MS,
+        pending: true,
+        payload: null,
+      });
+    }
 
     const amount = Number(rawAmount);
 
@@ -671,13 +744,17 @@ exports.createWithdrawal = async (req, res) => {
       rawAmount === "" ||
       !Number.isFinite(amount) ||
       amount <= 0 ||
+      amount > 100000000 ||
       !/^\d+(\.\d{1,2})?$/.test(String(rawAmount).trim())
     ) {
+      if (idempotencyKey) withdrawalIdempotency.delete(idempotencyKey);
       return res.status(400).json({
         success: false,
         message: "Please provide a valid withdrawal amount with up to two decimal places",
       });
     }
+
+    const normalizedAmount = Math.round((amount + Number.EPSILON) * 100) / 100;
 
     // Serialize withdrawal requests for the same organizer.
     // Locking the organizer row prevents two simultaneous requests
@@ -692,6 +769,7 @@ exports.createWithdrawal = async (req, res) => {
     if (!organizer) {
       await transaction.rollback();
       transaction = null;
+      if (idempotencyKey) withdrawalIdempotency.delete(idempotencyKey);
 
       return res.status(404).json({
         success: false,
@@ -704,11 +782,13 @@ exports.createWithdrawal = async (req, res) => {
       transaction,
     });
 
-    const availableBalance = Number(wallet.available_balance || 0);
+    const availableBalance =
+      Math.round((Number(wallet.available_balance || 0) + Number.EPSILON) * 100) / 100;
 
-    if (amount > availableBalance) {
+    if (normalizedAmount > availableBalance) {
       await transaction.rollback();
       transaction = null;
+      if (idempotencyKey) withdrawalIdempotency.delete(idempotencyKey);
 
       return res.status(400).json({
         success: false,
@@ -722,8 +802,9 @@ exports.createWithdrawal = async (req, res) => {
     const withdrawal = await Withdrawal.create(
       {
         organizer_id: organizerId,
-        amount,
+        amount: normalizedAmount,
         status: "pending",
+        idempotency_key: rawIdempotencyKey,
       },
       {
         transaction,
@@ -733,30 +814,78 @@ exports.createWithdrawal = async (req, res) => {
     await transaction.commit();
     transaction = null;
 
+    const responsePayload = {
+      success: true,
+      message: "Withdrawal request submitted successfully",
+      data: withdrawal,
+    };
+
+    // Cache the successful response before notifying so retries never notify twice.
+    if (idempotencyKey) setIdempotencyEntry(idempotencyKey, responsePayload);
+
+    auditLog({
+      actorId: organizerId,
+      actorRole: "organizer",
+      action: "WITHDRAWAL_REQUESTED",
+      targetType: "WITHDRAWAL",
+      targetId: withdrawal.id,
+      outcome: "success",
+      requestId: req.headers["x-request-id"],
+      details: { amount: normalizedAmount },
+    });
+
     await notificationService.notifySafely({
       userId: organizerId,
       type: notificationService.NOTIFICATION_TYPES.WITHDRAWAL_REQUESTED,
       title: "Withdrawal Requested",
-      message: `Your withdrawal request of ₹${Number(amount).toFixed(2)} has been submitted and is pending review.`,
+      message: `Your withdrawal request of ₹${normalizedAmount.toFixed(2)} has been submitted and is pending review.`,
       referenceType: "WITHDRAWAL",
       referenceId: withdrawal.id,
     });
 
-    return res.status(201).json({
-      success: true,
-      message: "Withdrawal request submitted successfully",
-      data: withdrawal,
-    });
+    return res.status(201).json(responsePayload);
   } catch (error) {
     if (transaction) {
       try {
         await transaction.rollback();
       } catch (rollbackError) {
-        console.error("Withdrawal rollback error:", rollbackError);
+        console.error("Withdrawal rollback error:", rollbackError?.name || "Error");
+      }
+      transaction = null;
+    }
+
+    // Durable idempotency: a concurrent/retried request with the same key
+    // lost the unique-key race. Return the already-created withdrawal.
+    if
+      (error?.name === "SequelizeUniqueConstraintError" &&
+      rawIdempotencyKey &&
+      req.user?.id
+    ) {
+      try {
+        const existingWithdrawal = await Withdrawal.findOne({
+          where: {
+            organizer_id: req.user.id,
+            idempotency_key: rawIdempotencyKey,
+          },
+        });
+
+        if (existingWithdrawal) {
+          const payload = {
+            success: true,
+            message: "Withdrawal request submitted successfully",
+            data: existingWithdrawal,
+          };
+          if (idempotencyKey) setIdempotencyEntry(idempotencyKey, payload);
+          return res.status(201).json(payload);
+        }
+      } catch (lookupError) {
+        console.error("Withdrawal idempotency lookup failed:", lookupError?.name || "Error");
       }
     }
 
-    console.error("Create withdrawal error:", error);
+    if (idempotencyKey) withdrawalIdempotency.delete(idempotencyKey);
+
+    console.error("Create withdrawal error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,

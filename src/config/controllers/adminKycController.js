@@ -2,6 +2,7 @@
 const { OrganizerKYC, User, sequelize } = require("../models");
 const notificationService = require("../../services/notificationService");
 const cloudinary = require("../cloudinary");
+const auditLog = require("../../utils/auditLog");
 
 const KYC_FOLDER = "envenza/kyc";
 const DOCUMENT_LINK_VALIDITY_SECONDS = 5 * 60;
@@ -142,6 +143,17 @@ exports.getKycDocuments = async (req, res) => {
       "video"
     );
 
+    auditLog({
+      actorId: req.user?.id ?? null,
+      actorRole: "admin",
+      action: "KYC_DOCUMENTS_VIEWED",
+      targetType: "ORGANIZER",
+      targetId: organizerId,
+      outcome: "success",
+      requestId: req.headers["x-request-id"],
+      details: { kyc_id: kyc.id },
+    });
+
     return res.status(200).json({
       success: true,
       message: "Temporary KYC document links generated successfully.",
@@ -159,7 +171,7 @@ exports.getKycDocuments = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Admin KYC Document Access Error:", error);
+    console.error("Admin KYC Document Access Error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -252,6 +264,17 @@ exports.approveKyc = async (req, res) => {
 
     await transaction.commit();
 
+    auditLog({
+      actorId: req.user?.id ?? null,
+      actorRole: "admin",
+      action: "KYC_APPROVED",
+      targetType: "ORGANIZER",
+      targetId: organizerId,
+      outcome: "success",
+      requestId: req.headers["x-request-id"],
+      details: { kyc_id: kyc.id },
+    });
+
     await notificationService.notifySafely({
       userId: organizerId,
       type: notificationService.NOTIFICATION_TYPES.KYC_APPROVED,
@@ -277,7 +300,7 @@ exports.approveKyc = async (req, res) => {
       await transaction.rollback();
     }
 
-    console.error("Admin Approve KYC Error:", error);
+    console.error("Admin Approve KYC Error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -388,6 +411,17 @@ exports.rejectKyc = async (req, res) => {
 
     await transaction.commit();
 
+    auditLog({
+      actorId: req.user?.id ?? null,
+      actorRole: "admin",
+      action: "KYC_REJECTED",
+      targetType: "ORGANIZER",
+      targetId: organizerId,
+      outcome: "success",
+      requestId: req.headers["x-request-id"],
+      details: { kyc_id: kyc.id, reason_length: rejectionReason.length },
+    });
+
     await notificationService.notifySafely({
       userId: organizerId,
       type: notificationService.NOTIFICATION_TYPES.KYC_REJECTED,
@@ -413,7 +447,7 @@ exports.rejectKyc = async (req, res) => {
       await transaction.rollback();
     }
 
-    console.error("Admin Reject KYC Error:", error);
+    console.error("Admin Reject KYC Error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,

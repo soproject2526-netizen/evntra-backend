@@ -100,6 +100,39 @@ function verifyPaymentSignature({
 }
 
 /**
+ * Verifies a Razorpay webhook signature using the raw request body.
+ * Razorpay signs the exact raw body bytes with HMAC-SHA256 using the
+ * webhook secret configured in the Razorpay dashboard.
+ */
+function verifyWebhookSignature({ rawBody, signature }) {
+  const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+
+  if (
+    !webhookSecret ||
+    typeof signature !== "string" ||
+    !/^[a-f0-9]{64}$/i.test(signature) ||
+    !rawBody ||
+    !Buffer.isBuffer(rawBody)
+  ) {
+    return false;
+  }
+
+  const expected = crypto
+    .createHmac("sha256", webhookSecret)
+    .update(rawBody)
+    .digest("hex");
+
+  const expectedBuffer = Buffer.from(expected, "utf8");
+  const receivedBuffer = Buffer.from(signature.toLowerCase(), "utf8");
+
+  if (expectedBuffer.length !== receivedBuffer.length) {
+    return false;
+  }
+
+  return crypto.timingSafeEqual(expectedBuffer, receivedBuffer);
+}
+
+/**
  * Fetches a Razorpay payment by payment ID.
  */
 async function fetchRazorpayPayment(paymentId) {
@@ -124,6 +157,7 @@ async function fetchRazorpayOrder(orderId) {
 module.exports = {
   createRazorpayOrder,
   verifyPaymentSignature,
+  verifyWebhookSignature,
   fetchRazorpayPayment,
   fetchRazorpayOrder,
   razorpayKeyId,

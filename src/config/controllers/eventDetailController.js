@@ -12,7 +12,7 @@ async function getEventDetail(req, res, next) {
     const eventId = Number(req.params.id);
     const userId = req.user?.id || null;
 
-    if (!eventId) {
+    if (!Number.isSafeInteger(eventId) || eventId <= 0) {
       return res.status(400).json({ message: 'Invalid event id' });
     }
 
@@ -148,10 +148,14 @@ async function getEventDetail(req, res, next) {
           avatar_url: event.organizer.profile_image
         }
         : null,
-      organizer_contact: {
-        phone: event.organizer?.phone || null,
-        email: event.organizer?.email || null
-      },
+      // Organizer contact details are personal data; only expose them to
+      // authenticated users instead of anonymous scrapers.
+      organizer_contact: userId
+        ? {
+          phone: event.organizer?.phone || null,
+          email: event.organizer?.email || null
+        }
+        : { phone: null, email: null },
       members: {
         count: participantsCount,
         count_label:
@@ -165,13 +169,15 @@ async function getEventDetail(req, res, next) {
       },
       ui_flags: {
         can_chat_with_organizer: true,
-        can_call_organizer: !!event.organizer?.phone,
+        can_call_organizer: !!(userId && event.organizer?.phone),
         can_join_event: true,
         show_buy_ticket_button: !event.is_free
       }
     });
   } catch (err) {
-    console.error('Event detail error:', err);
+    if (err?.name === 'SequelizeDatabaseError') {
+      console.error('Event detail database error');
+    }
     next(err);
   }
 }

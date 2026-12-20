@@ -49,10 +49,10 @@ const notificationService = {
     return Notification.create({
       user_id: userId,
       type,
-      title,
-      message,
-      reference_type: referenceType,
-      reference_id: referenceId,
+      title: String(title).slice(0, 200),
+      message: String(message).slice(0, 1000),
+      reference_type: referenceType ? String(referenceType).slice(0, 50) : null,
+      reference_id: referenceId ?? null,
       is_read: false,
     });
   },
@@ -63,7 +63,7 @@ const notificationService = {
     try {
       return await this.createNotification(payload);
     } catch (error) {
-      console.error('Notification creation failed:', error.message || error);
+      console.error('Notification creation failed:', error?.name || 'Error');
       return null;
     }
   },
@@ -78,17 +78,14 @@ const notificationService = {
     );
     results.forEach((result) => {
       if (result.status === 'rejected') {
-        console.error(
-          'Notification creation failed:',
-          result.reason?.message || result.reason
-        );
+        console.error('Notification creation failed:', result.reason?.name || 'Error');
       }
     });
     return results;
   },
 
   async getNotifications(userId, page = 1, limit = 20) {
-    const safePage = Math.max(Number(page) || 1, 1);
+    const safePage = Math.min(10000, Math.max(Number(page) || 1, 1));
 
     const safeLimit = Math.min(
       Math.max(Number(limit) || 20, 1),

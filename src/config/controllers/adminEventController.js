@@ -96,7 +96,8 @@ async function getEvents(req, res, next) {
 
     if (
       !Number.isSafeInteger(page) ||
-      page < 1
+      page < 1 ||
+      page > 10000
     ) {
       return res.status(400).json({
         success: false,
@@ -134,15 +135,16 @@ async function getEvents(req, res, next) {
     }
 
     if (search) {
+      const escapedSearch = search.replace(/[\\%_]/g, "\\$&");
       where[Op.or] = [
         {
           title: {
-            [Op.like]: `%${search}%`,
+            [Op.like]: `%${escapedSearch}%`,
           },
         },
         {
           description: {
-            [Op.like]: `%${search}%`,
+            [Op.like]: `%${escapedSearch}%`,
           },
         },
       ];
@@ -322,6 +324,16 @@ async function getEventDetails(req, res, next) {
       });
     }
 
+    auditLog({
+      actorId: req.user?.id ?? null,
+      actorRole: "admin",
+      action: "EVENT_DETAILS_VIEWED",
+      targetType: "EVENT",
+      targetId: eventId,
+      outcome: "success",
+      requestId: req.headers["x-request-id"],
+    });
+
     return res.status(200).json({
       success: true,
       message: "Event details fetched successfully.",
@@ -338,6 +350,8 @@ async function getEventDetails(req, res, next) {
 // 3. UPDATE EVENT STATUS
 // PATCH /api/admin/events/:id/status
 // ============================================================
+
+const auditLog = require("../../utils/auditLog");
 
 async function updateEventStatus(req, res, next) {
   let transaction;
@@ -395,6 +409,8 @@ async function updateEventStatus(req, res, next) {
       });
     }
 
+    const previousStatus = event.status;
+
     await event.update(
       {
         status,
@@ -406,6 +422,17 @@ async function updateEventStatus(req, res, next) {
 
     await transaction.commit();
     transaction = null;
+
+    auditLog({
+      actorId: req.user?.id ?? null,
+      actorRole: "admin",
+      action: "EVENT_STATUS_UPDATED",
+      targetType: "EVENT",
+      targetId: eventId,
+      outcome: "success",
+      requestId: req.headers["x-request-id"],
+      details: { previous_status: previousStatus, new_status: status },
+    });
 
     // Notify affected users after the status change is committed.
     try {

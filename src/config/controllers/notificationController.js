@@ -25,7 +25,7 @@ const getNotifications = async (req, res, next) => {
       pagination: result.pagination,
     });
   } catch (error) {
-    console.error('Get notifications error:', error);
+    console.error('Get notifications error:', error?.name || "Error");
     next(error);
   }
 };
@@ -48,7 +48,7 @@ const getUnreadCount = async (req, res, next) => {
       unread_count: count,
     });
   } catch (error) {
-    console.error('Get unread notification count error:', error);
+    console.error('Get unread notification count error:', error?.name || "Error");
     next(error);
   }
 };
@@ -91,7 +91,7 @@ const markAsRead = async (req, res, next) => {
       data: notification,
     });
   } catch (error) {
-    console.error('Mark notification as read error:', error);
+    console.error('Mark notification as read error:', error?.name || "Error");
     next(error);
   }
 };
@@ -116,7 +116,7 @@ const markAllAsRead = async (req, res, next) => {
       updated_count: updatedCount,
     });
   } catch (error) {
-    console.error('Mark all notifications as read error:', error);
+    console.error('Mark all notifications as read error:', error?.name || "Error");
     next(error);
   }
 };

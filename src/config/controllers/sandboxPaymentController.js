@@ -103,7 +103,7 @@ async function createSandboxPayment(req, res, next) {
       },
     });
   } catch (error) {
-    console.error("Create Sandbox Payment Error:", error);
+    console.error("Create Sandbox Payment Error:", error?.name || "Error");
 
     return next(error);
   }

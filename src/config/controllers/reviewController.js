@@ -1,46 +1,70 @@
-const { Review, Event, User, sequelize } = require("../models");
+const { Review, Event, User, Order, sequelize } = require("../models");
 const notificationService = require("../../services/notificationService");
 
 // ✅ CREATE REVIEW
 async function createReview(req, res) {
-  const transaction = await sequelize.transaction();
+  let transaction;
 
   try {
     const user_id = req.user.id;
-    const { event_id, rating, comment } = req.body;
+    const { event_id, rating, comment } = req.body || {};
 
-    if (!event_id || !rating || !comment) {
-      await transaction.rollback();
+    const eventId = Number(event_id);
+    const ratingNum = Number(rating);
+
+    if (!Number.isSafeInteger(eventId) || eventId <= 0) {
+      return res.status(400).json({ success: false, message: "Invalid event_id" });
+    }
+
+    if (!Number.isInteger(ratingNum) || ratingNum < 1 || ratingNum > 5) {
       return res.status(400).json({
         success: false,
-        message: "event_id, rating, comment required",
+        message: "Rating must be an integer between 1-5",
       });
     }
 
-    if (rating < 1 || rating > 5) {
-      await transaction.rollback();
-      return res.status(400).json({
-        success: false,
-        message: "Rating must be between 1-5",
-      });
+    if (typeof comment !== "string" || !comment.trim()) {
+      return res.status(400).json({ success: false, message: "Comment is required" });
     }
 
-    const event = await Event.findByPk(event_id);
+    const cleanComment = comment.trim().slice(0, 1000);
+
+    transaction = await sequelize.transaction();
+
+    const event = await Event.findByPk(eventId, {
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
     if (!event) {
       await transaction.rollback();
-      return res.status(404).json({
+      return res.status(404).json({ success: false, message: "Event not found" });
+    }
+
+    // Only customers with a PAID booking can review the event.
+    const paidOrder = await Order.findOne({
+      where: { customer_id: user_id, event_id: eventId, status: "PAID" },
+      attributes: ["id"],
+      transaction,
+    });
+
+    if (!paidOrder) {
+      await transaction.rollback();
+      return res.status(403).json({
         success: false,
-        message: "Event not found",
+        message: "Only customers with a paid booking can review this event",
       });
     }
 
     const existing = await Review.findOne({
-      where: { user_id, event_id },
+      where: { user_id, event_id: eventId },
+      attributes: ["id"],
+      transaction,
     });
 
     if (existing) {
       await transaction.rollback();
-      return res.status(400).json({
+      return res.status(409).json({
         success: false,
         message: "You already reviewed this event",
       });
@@ -49,17 +73,18 @@ async function createReview(req, res) {
     const review = await Review.create(
       {
         user_id,
-        event_id,
+        event_id: eventId,
         organizer_id: event.organizer_id,
-        rating,
-        comment,
+        rating: ratingNum,
+        comment: cleanComment,
       },
       { transaction },
     );
 
-    const newTotal = event.total_reviews + 1;
-    const newAverage =
-      (event.average_rating * event.total_reviews + rating) / newTotal;
+    const currentTotal = Number(event.total_reviews || 0);
+    const currentAvg = Number(event.average_rating || 0);
+    const newTotal = currentTotal + 1;
+    const newAverage = (currentAvg * currentTotal + ratingNum) / newTotal;
 
     await event.update(
       {
@@ -70,6 +95,7 @@ async function createReview(req, res) {
     );
 
     await transaction.commit();
+    transaction = null;
 
     try {
       const reviewer = await User.findByPk(user_id, {
@@ -80,15 +106,12 @@ async function createReview(req, res) {
         userId: event.organizer_id,
         type: notificationService.NOTIFICATION_TYPES.REVIEW_RECEIVED,
         title: "New Review Received",
-        message: `${reviewerName} rated "${event.title}" ${rating}/5. ${comment}`,
+        message: `${reviewerName} rated "${event.title}" ${ratingNum}/5. ${cleanComment.slice(0, 200)}`,
         referenceType: "EVENT",
         referenceId: event.id,
       });
     } catch (notificationError) {
-      console.error(
-        "Review notification failed:",
-        notificationError.message || notificationError
-      );
+      console.error("Review notification failed:", notificationError?.name || "Error");
     }
 
     return res.status(201).json({
@@ -97,8 +120,22 @@ async function createReview(req, res) {
       review,
     });
   } catch (error) {
-    await transaction.rollback();
-    console.error("REVIEW ERROR:", error);
+    if (transaction) {
+      try {
+        await transaction.rollback();
+      } catch (e) {
+        // ignore rollback failure
+      }
+    }
+
+    if (error?.name === "SequelizeUniqueConstraintError") {
+      return res.status(409).json({
+        success: false,
+        message: "You already reviewed this event",
+      });
+    }
+
+    console.error("REVIEW ERROR:", error.message);
     return res.status(500).json({
       success: false,
       message: "Failed to create review",
@@ -109,14 +146,25 @@ async function createReview(req, res) {
 // ✅ GET EVENT REVIEWS
 async function getEventReviews(req, res) {
   try {
-    const { eventId } = req.params;
+    const eventId = Number(req.params.eventId);
 
-    const event = await Event.findByPk(eventId);
+    if (!Number.isSafeInteger(eventId) || eventId <= 0) {
+      return res.status(400).json({ success: false, message: "Invalid eventId" });
+    }
+
+    let page = parseInt(req.query.page || "1", 10);
+    let limit = parseInt(req.query.limit || "50", 10);
+
+    if (!Number.isInteger(page) || page < 1 || page > 1000) page = 1;
+    if (!Number.isInteger(limit) || limit < 1) limit = 50;
+    limit = Math.min(limit, 100);
+
+    const event = await Event.findByPk(eventId, {
+      attributes: ["id", "average_rating", "total_reviews"],
+    });
+
     if (!event) {
-      return res.status(404).json({
-        success: false,
-        message: "Event not found",
-      });
+      return res.status(404).json({ success: false, message: "Event not found" });
     }
 
     const reviews = await Review.findAll({
@@ -129,16 +177,20 @@ async function getEventReviews(req, res) {
         },
       ],
       order: [["created_at", "DESC"]],
+      limit,
+      offset: (page - 1) * limit,
     });
 
     return res.json({
       success: true,
       average_rating: event.average_rating,
       total_reviews: event.total_reviews,
+      page,
+      limit,
       reviews,
     });
   } catch (error) {
-    console.error("GET REVIEWS ERROR:", error);
+    console.error("GET REVIEWS ERROR:", error.message);
     return res.status(500).json({
       success: false,
       message: "Failed to fetch reviews",
@@ -163,6 +215,7 @@ async function getPendingReviews(req, res) {
       AND e.status = 'completed'
       AND r.id IS NULL
       GROUP BY e.id, e.title
+      LIMIT 100
       `,
       {
         replacements: { user_id },
@@ -175,7 +228,7 @@ async function getPendingReviews(req, res) {
       reviews: pending,
     });
   } catch (error) {
-    console.error("PENDING REVIEWS ERROR:", error);
+    console.error("PENDING REVIEWS ERROR:", error.message);
     return res.status(500).json({
       success: false,
       message: "Failed to fetch pending reviews",

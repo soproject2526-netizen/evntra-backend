@@ -62,8 +62,41 @@ if (!isProduction) {
 }
 
 // ---------- Body parsing with hard size limits ----------
-app.use(express.json({ limit: '1mb', strict: true }));
+// rawBody is kept for HMAC verification of payment webhooks.
+app.use(
+  express.json({
+    limit: '1mb',
+    strict: true,
+    verify: (req, res, buf) => {
+      req.rawBody = buf;
+    },
+  })
+);
 app.use(express.urlencoded({ extended: false, limit: '100kb', parameterLimit: 100 }));
+
+// ---------- Request hygiene: duplicate params / prototype pollution ----------
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function hasForbiddenKeys(value, depth = 0) {
+  if (value === null || typeof value !== 'object') return false;
+  if (depth > 20) return true;
+  if (Array.isArray(value)) return value.some((v) => hasForbiddenKeys(v, depth + 1));
+  for (const key of Object.keys(value)) {
+    if (FORBIDDEN_KEYS.has(key)) return true;
+    if (hasForbiddenKeys(value[key], depth + 1)) return true;
+  }
+  return false;
+}
+
+app.use((req, res, next) => {
+  if (Object.values(req.query || {}).some((v) => Array.isArray(v))) {
+    return res.status(400).json({ success: false, message: 'Invalid query parameters' });
+  }
+  if (hasForbiddenKeys(req.query) || hasForbiddenKeys(req.body)) {
+    return res.status(400).json({ success: false, message: 'Invalid request payload' });
+  }
+  return next();
+});
 
 // ---------- Method hardening ----------
 const ALLOWED_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD']);

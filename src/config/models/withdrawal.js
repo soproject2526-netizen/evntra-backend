@@ -21,6 +21,10 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.ENUM("pending", "approved", "rejected"),
         defaultValue: "pending",
       },
+      idempotency_key: {
+        type: DataTypes.STRING(128),
+        allowNull: true,
+      },
     },
     {
       tableName: "withdrawals",

@@ -346,25 +346,28 @@ async function signin(req, res, next) {
       });
     }
 
+    const demoHash = '$2b$12$4rxP/A0mS.834hNL5.uOie0h9gjHVAoKHiTNK6aju1l/Okr6tG1bG';
+
     const user = await User.findOne({ where: { email: normalizedEmail } });
 
-    // Generic response for unknown email, missing password, or bad hash.
-    if (
-      !user ||
-      typeof user.password_hash !== 'string' ||
-      !/^\$2[aby]\$/.test(user.password_hash)
-    ) {
-      return res.status(401).json({ success: false, message: 'Invalid credentials' });
-    }
+    const hasValidHash =
+      !!user &&
+      typeof user.password_hash === 'string' &&
+      /^\$2[aby]\$/.test(user.password_hash);
 
+    // Compare against a dummy hash when the account/hash is unavailable so
+    // response timing does not reveal whether the email is registered.
     let ok = false;
     try {
-      ok = await comparePassword(password, user.password_hash);
+      ok = await comparePassword(
+        password,
+        hasValidHash ? user.password_hash : demoHash
+      );
     } catch (e) {
       ok = false;
     }
 
-    if (!ok) {
+    if (!hasValidHash || !ok) {
       return res.status(401).json({ success: false, message: 'Invalid credentials' });
     }
 

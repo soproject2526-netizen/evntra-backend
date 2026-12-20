@@ -35,6 +35,7 @@ const {
 
 const requireAuth = require('../../middleware/requireAuth');
 const adminOnly = require('../../middleware/adminOnly');
+const rateLimits = require('../../middleware/rateLimits');
 
 // Separate rate limit for Admin login attempts.
 const adminLoginLimiter = rateLimit({
@@ -56,6 +57,7 @@ router.post('/login', adminLoginLimiter, adminLogin);
 // Every route registered below requires a valid Admin session.
 router.use(requireAuth);
 router.use(adminOnly);
+router.use(rateLimits.admin);
 router.get("/organizers", getOrganizers);
 router.get("/organizers/:id", getOrganizerDetails);
 

@@ -1,8 +1,8 @@
 // hash.js
 const bcrypt = require('bcrypt');
 
-// Number of salt rounds (higher = more secure but slower)
-const SALT_ROUNDS = 10;
+// Number of salt rounds (higher = more secure but slower).
+const SALT_ROUNDS = 12;
 
 /**
  * Hashes a plain text password
@@ -15,7 +15,6 @@ async function hashPassword(plainPassword) {
     const hashed = await bcrypt.hash(plainPassword, SALT_ROUNDS);
     return hashed;
   } catch (err) {
-    console.error("Error hashing password:", err.message);
     throw err;
   }
 }
@@ -34,7 +33,6 @@ async function comparePassword(plainPassword, hashedPassword) {
     const isMatch = await bcrypt.compare(plainPassword, hashedPassword);
     return isMatch;
   } catch (err) {
-    console.error("Error comparing passwords:", err.message);
     throw err;
   }
 }

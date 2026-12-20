@@ -4,6 +4,7 @@ const cloudinary = require("../cloudinary");
 const path = require("path");
 const { Readable } = require("stream");
 const { randomUUID } = require("crypto");
+const auditLog = require("../../utils/auditLog");
 
 const KYC_FOLDER = "envenza/kyc";
 
@@ -161,11 +162,7 @@ async function deleteCloudinaryAsset(asset) {
     });
   } catch (error) {
     // Cleanup failure must not undo a successful KYC database update.
-    console.error(
-      "KYC Cloudinary cleanup failed:",
-      asset.public_id,
-      error.message
-    );
+    console.error("KYC Cloudinary cleanup failed:", error?.name || "Error");
   }
 }
 
@@ -206,6 +203,27 @@ exports.submitKYC = async (req, res) => {
   const uploadedAssets = [];
 
   try {
+    // Do not allow replacing an in-review or approved KYC submission.
+    // Re-submission is only allowed after a rejection.
+    const existingSubmission = await OrganizerKYC.findOne({
+      where: { organizer_id: organizerId },
+      attributes: ["id", "status"],
+    });
+
+    if (existingSubmission && existingSubmission.status === "pending") {
+      return res.status(409).json({
+        success: false,
+        message: "Your KYC documents are already under review.",
+      });
+    }
+
+    if (existingSubmission && existingSubmission.status === "approved") {
+      return res.status(409).json({
+        success: false,
+        message: "Your KYC is already approved.",
+      });
+    }
+
     // Validate all three files before uploading any of them.
     for (const fieldName of ["aadhar", "pan", "video"]) {
       validateFileSignature(files[fieldName]);
@@ -243,6 +261,14 @@ exports.submitKYC = async (req, res) => {
         transaction,
         lock: transaction.LOCK.UPDATE,
       });
+
+      if (existingKYC && existingKYC.status === "approved") {
+        throw new Error("KYC_ALREADY_APPROVED");
+      }
+
+      if (existingKYC && existingKYC.status === "pending") {
+        throw new Error("KYC_ALREADY_PENDING");
+      }
 
       if (existingKYC) {
         oldAssets = [
@@ -313,6 +339,16 @@ exports.submitKYC = async (req, res) => {
       await deleteCloudinaryAsset(oldAsset);
     }
 
+    auditLog({
+      actorId: organizerId,
+      actorRole: "organizer",
+      action: "KYC_SUBMITTED",
+      targetType: "ORGANIZER",
+      targetId: organizerId,
+      outcome: "success",
+      requestId: req.headers["x-request-id"],
+    });
+
     return res.status(200).json({
       success: true,
       message: "KYC documents submitted successfully.",
@@ -327,7 +363,21 @@ exports.submitKYC = async (req, res) => {
       await deleteCloudinaryAsset(asset);
     }
 
-    console.error("Organizer KYC Submission Error:", error);
+    if (error?.message === "KYC_ALREADY_APPROVED") {
+      return res.status(409).json({
+        success: false,
+        message: "Your KYC is already approved.",
+      });
+    }
+
+    if (error?.message === "KYC_ALREADY_PENDING") {
+      return res.status(409).json({
+        success: false,
+        message: "Your KYC documents are already under review.",
+      });
+    }
+
+    console.error("Organizer KYC submission error:", error?.name || "Error");
 
     const validationMessages = [
       "Invalid or empty uploaded file.",
@@ -416,7 +466,7 @@ exports.getKYCStatus = async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("Organizer KYC Status Error:", error);
+    console.error("Organizer KYC Status Error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,

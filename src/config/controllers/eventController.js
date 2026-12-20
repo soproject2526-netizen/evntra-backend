@@ -29,10 +29,7 @@ function uploadBufferToCloudinary(file) {
 
       (error, result) => {
         if (error) {
-          console.error(
-            "❌ CLOUDINARY UPLOAD ERROR:",
-            error
-          );
+          console.error("Cloudinary upload error:", error?.name || "Error");
 
           return reject(error);
         }
@@ -119,24 +116,77 @@ async function createEvent(req, res) {
       });
     }
 
-    if (
-      !title ||
-      !start_time ||
-      !category_id ||
-      !city_id ||
-      !venue_name ||
-      !address
-    ) {
-      if (!transaction.finished) {
-        await transaction.rollback();
+    // ----- Input validation (never trust client types/bounds) -----
+    const fail = (message, status = 400) => {
+      if (transaction && !transaction.finished) {
+        try { transaction.rollback(); } catch (e) { /* ignore */ }
       }
+      return res.status(status).json({ success: false, message });
+    };
 
-      return res.status(400).json({
-        success: false,
-        message:
-          "title, start_time, category_id, city_id, venue_name and address are required",
-      });
+    const positiveInt = (v) => {
+      const n = Number(v);
+      return Number.isSafeInteger(n) && n > 0 ? n : null;
+    };
+    const cleanText = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+
+    const titleClean = cleanText(title, 201);
+    const descriptionClean = typeof description === 'string' ? description.trim().slice(0, 5000) : '';
+    const venueClean = cleanText(venue_name, 201);
+    const addressClean = cleanText(address, 501);
+    const categoryId = positiveInt(category_id);
+    const cityId = positiveInt(city_id);
+
+    if (!titleClean || titleClean.length > 200 || !venueClean || venueClean.length > 200 || !addressClean || addressClean.length > 500) {
+      return fail('Invalid title, venue_name or address');
     }
+    if (!start_time || !categoryId || !cityId) {
+      return fail('title, start_time, category_id, city_id, venue_name and address are required');
+    }
+
+    const startDate = new Date(start_time);
+    if (Number.isNaN(startDate.getTime())) return fail('Invalid start_time');
+
+    let endDate = null;
+    if (end_time !== undefined && end_time !== null && end_time !== '') {
+      endDate = new Date(end_time);
+      if (Number.isNaN(endDate.getTime()) || endDate <= startDate) {
+        return fail('Invalid end_time');
+      }
+    }
+
+    const freeRaw = is_free;
+    const isFree = freeRaw === true || freeRaw === 1 || freeRaw === '1' || String(freeRaw).toLowerCase() === 'true';
+    const priceNum = isFree ? 0 : Number(price);
+    if (!isFree && (!Number.isFinite(priceNum) || priceNum < 0 || priceNum > 10000000)) {
+      return fail('Invalid price');
+    }
+
+    const currencyClean = currency === undefined || currency === null || currency === ''
+      ? 'INR'
+      : String(currency).trim().toUpperCase();
+    if (!/^[A-Z]{3}$/.test(currencyClean)) return fail('Invalid currency');
+
+    const capacityNum = capacity === undefined || capacity === null || capacity === ''
+      ? 0
+      : Number(capacity);
+    if (!Number.isInteger(capacityNum) || capacityNum < 0 || capacityNum > 1000000) {
+      return fail('Invalid capacity');
+    }
+
+    const parseCoord = (v, min, max) => {
+      if (v === undefined || v === null || v === '') return null;
+      const n = Number(v);
+      return Number.isFinite(n) && n >= min && n <= max ? n : undefined;
+    };
+    const latNum = parseCoord(lat, -90, 90);
+    const lngNum = parseCoord(lng, -180, 180);
+    if (latNum === undefined || lngNum === undefined) return fail('Invalid coordinates');
+
+    if (normalizedSubcategoryIds.length > 50) {
+      return fail('Too many subcategories');
+    }
+    normalizedSubcategoryIds = [...new Set(normalizedSubcategoryIds)];
 
 
     const user = await User.findByPk(req.user.id, {
@@ -166,20 +216,20 @@ async function createEvent(req, res) {
     const event = await Event.create(
       {
         organizer_id,
-        category_id,
-        title,
-        description,
-        city_id,
-        venue_name,
-        address,
-        lat,
-        lng,
-        price: is_free ? 0 : price,
-        currency: currency || "INR",
-        is_free: Boolean(is_free),
-        capacity: capacity || 0,
-        start_time,
-        end_time,
+        category_id: categoryId,
+        title: titleClean,
+        description: descriptionClean,
+        city_id: cityId,
+        venue_name: venueClean,
+        address: addressClean,
+        lat: latNum,
+        lng: lngNum,
+        price: priceNum,
+        currency: currencyClean,
+        is_free: isFree,
+        capacity: capacityNum,
+        start_time: startDate,
+        end_time: endDate,
         status: "published",
       },
       { transaction }
@@ -208,19 +258,9 @@ async function createEvent(req, res) {
     let primaryMedia = null;
 
     if (req.files && req.files.length > 0) {
-      console.log(
-        `📦 TOTAL MEDIA FILES RECEIVED: ${req.files.length}`
-      );
 
       for (let i = 0; i < req.files.length; i++) {
         const file = req.files[i];
-
-        console.log("====================================");
-        console.log(`📤 UPLOADING MEDIA ${i + 1}`);
-        console.log("Original name:", file.originalname);
-        console.log("MIME type:", file.mimetype);
-        console.log("Size:", file.size);
-        console.log("====================================");
 
         const isVideo =
           file.mimetype &&
@@ -236,24 +276,12 @@ async function createEvent(req, res) {
           cloudinaryResult =
             await uploadBufferToCloudinary(file);
         } catch (uploadError) {
-          console.error(
-            `❌ CLOUDINARY FAILED FOR FILE: ${file.originalname}`,
-            uploadError
-          );
+          console.error("Cloudinary media upload failed:", uploadError?.name || "Error");
 
           throw new Error(
-            `Failed to upload ${file.originalname}: ${uploadError.message}`
+            "Media upload failed"
           );
         }
-
-        console.log(
-          `✅ CLOUDINARY UPLOAD SUCCESS: ${file.originalname}`
-        );
-
-        console.log(
-          "Cloudinary URL:",
-          cloudinaryResult.secure_url
-        );
 
         // ------------------------------------------------
         // TRACK CLOUDINARY ASSET FOR CLEANUP
@@ -389,10 +417,7 @@ async function createEvent(req, res) {
     });
 
   } catch (error) {
-    console.error(
-      "❌ EVENT CREATION FAILED:",
-      error
-    );
+    console.error("Event creation failed:", error?.name || "Error");
 
     // --------------------------------------------------
     // DATABASE ROLLBACK
@@ -403,10 +428,7 @@ async function createEvent(req, res) {
         await transaction.rollback();
       }
     } catch (rollbackError) {
-      console.error(
-        "❌ DATABASE ROLLBACK FAILED:",
-        rollbackError
-      );
+      console.error("Event media rollback failed:", rollbackError?.name || "Error");
     }
 
     // --------------------------------------------------
@@ -427,15 +449,8 @@ async function createEvent(req, res) {
           }
         );
 
-        console.log(
-          `🗑️ CLOUDINARY CLEANUP SUCCESS: ${asset.public_id}`
-        );
-
       } catch (cleanupError) {
-        console.error(
-          `⚠️ CLOUDINARY CLEANUP FAILED: ${asset.public_id}`,
-          cleanupError
-        );
+        console.error("Cloudinary cleanup failed:", cleanupError?.name || "Error");
       }
     }
 
@@ -450,10 +465,7 @@ async function createEvent(req, res) {
 //Became organizer
 async function becomeOrganizer(req, res) {
   try {
-    console.log("USER FROM TOKEN:", req.user);
-
     const user = await User.findByPk(req.user.id);
-
 
     if (!user) {
       return res.status(404).json({
@@ -462,13 +474,17 @@ async function becomeOrganizer(req, res) {
       });
     }
 
-    console.log("USER FROM DB BEFORE:", user.toJSON());
+    if (user.role === "admin") {
+      return res.status(403).json({
+        success: false,
+        message: "Admin accounts cannot change role here"
+      });
+    }
 
-    await user.update({ role: "organizer" });
-
-    await user.reload(); // 🔥 VERY IMPORTANT
-
-    console.log("USER AFTER UPDATE:", user.toJSON());
+    if (user.role !== "organizer") {
+      await user.update({ role: "organizer" });
+      await user.reload();
+    }
 
     return res.json({
       success: true,
@@ -484,7 +500,7 @@ async function becomeOrganizer(req, res) {
     });
 
   } catch (error) {
-    console.error("BECOME ORGANIZER ERROR", error);
+    console.error("Become organizer error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -510,13 +526,6 @@ async function uploadEventMedia(req, res) {
       });
     }
 
-    console.log("====================================");
-    console.log("📤 SINGLE EVENT MEDIA UPLOAD");
-    console.log("Original name:", req.file.originalname);
-    console.log("MIME type:", req.file.mimetype);
-    console.log("Size:", req.file.size);
-    console.log("====================================");
-
     if (!req.file.buffer) {
       return res.status(400).json({
         success: false,
@@ -533,11 +542,6 @@ async function uploadEventMedia(req, res) {
     const cloudinaryResult =
       await uploadBufferToCloudinary(req.file);
 
-    console.log(
-      "✅ CLOUDINARY UPLOAD SUCCESS:",
-      req.file.originalname
-    );
-
     return res.status(201).json({
       success: true,
       message: "Media uploaded successfully",
@@ -549,10 +553,7 @@ async function uploadEventMedia(req, res) {
     });
 
   } catch (error) {
-    console.error(
-      "❌ UPLOAD MEDIA ERROR:",
-      error
-    );
+    console.error("Media upload error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
@@ -570,19 +571,18 @@ async function updateEventMedia(req, res) {
   const uploadedCloudinaryAssets = [];
 
   try {
-    const { id } = req.params;
+    const id = Number(req.params.id);
 
-    if (!id) {
+    if (!Number.isSafeInteger(id) || id <= 0) {
       await transaction.rollback();
 
       return res.status(400).json({
         success: false,
-        message: "Event ID is required"
+        message: "A valid event ID is required"
       });
     }
 
-    const event = await Event.findByPk(id, { transaction
-    });
+    const event = await Event.findByPk(id, { transaction });
 
     if (!event) {
       await transaction.rollback();
@@ -613,23 +613,10 @@ async function updateEventMedia(req, res) {
       });
     }
 
-    console.log("====================================");
-    console.log("📦 UPDATE EVENT MEDIA");
-    console.log("Event ID:", id);
-    console.log("Files received:", req.files.length);
-    console.log("====================================");
-
     const mediaEntries = [];
 
     for (let i = 0; i < req.files.length; i++) {
       const file = req.files[i];
-
-      console.log("------------------------------------");
-      console.log(`📤 Uploading media ${i + 1}`);
-      console.log("Original name:", file.originalname);
-      console.log("MIME type:", file.mimetype);
-      console.log("Size:", file.size);
-      console.log("------------------------------------");
 
       if (!file.buffer) {
         throw new Error(
@@ -654,14 +641,9 @@ async function updateEventMedia(req, res) {
         !cloudinaryResult.secure_url
       ) {
         throw new Error(
-          `Cloudinary upload failed for ${file.originalname}`
+          "Media upload failed"
         );
       }
-
-      console.log(
-        "✅ Cloudinary URL:",
-        cloudinaryResult.secure_url
-      );
 
       // Keep track of uploaded assets.
       // If database insertion fails later,
@@ -727,10 +709,6 @@ async function updateEventMedia(req, res) {
 
     await transaction.commit();
 
-    console.log(
-      `✅ ${mediaEntries.length} MEDIA FILE(S) SAVED SUCCESSFULLY`
-    );
-
     await notificationService.notifySafely({
       userId: event.organizer_id,
       type: notificationService.NOTIFICATION_TYPES.EVENT_UPDATED,
@@ -749,19 +727,15 @@ async function updateEventMedia(req, res) {
     });
 
   } catch (error) {
-    console.error(
-      "❌ UPLOAD EVENT MEDIA ERROR:",
-      error
-    );
+    console.error("Update event media error:", error?.name || "Error");
 
     // Rollback database changes
-    try {
-      await transaction.rollback();
-    } catch (rollbackError) {
-      console.error(
-        "⚠️ DATABASE ROLLBACK FAILED:",
-        rollbackError
-      );
+    if (transaction && !transaction.finished) {
+      try {
+        await transaction.rollback();
+      } catch (rollbackError) {
+        console.error("Event media rollback failed:", rollbackError?.name || "Error");
+      }
     }
 
     // Delete any Cloudinary files that were already uploaded
@@ -776,17 +750,8 @@ async function updateEventMedia(req, res) {
           }
         );
 
-        console.log(
-          "🗑️ CLOUDINARY CLEANUP SUCCESS:",
-          asset.public_id
-        );
-
       } catch (cleanupError) {
-        console.error(
-          "⚠️ CLOUDINARY CLEANUP FAILED:",
-          asset.public_id,
-          cleanupError
-        );
+        console.error("Cloudinary cleanup failed:", cleanupError?.name || "Error");
       }
     }
 

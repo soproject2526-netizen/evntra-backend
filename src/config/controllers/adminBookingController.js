@@ -1,6 +1,7 @@
 // src/config/controllers/adminBookingController.js
 
 const { Op } = require("sequelize");
+const auditLog = require("../../utils/auditLog");
 
 const {
   Order,
@@ -58,7 +59,7 @@ async function getBookings(req, res, next) {
         ? DEFAULT_LIMIT
         : parsePositiveInteger(limitValue);
 
-    if (!page || !requestedLimit) {
+    if (!page || !requestedLimit || page > 10000) {
       return res.status(400).json({
         success: false,
         message: "Page and limit must be positive integers",
@@ -139,7 +140,8 @@ async function getBookings(req, res, next) {
       }
 
       if (searchText) {
-        const searchPattern = `%${searchText}%`;
+        const escapedSearch = searchText.replace(/[\\%_]/g, "\\$&");
+        const searchPattern = `%${escapedSearch}%`;
 
         andConditions.push({
           [Op.or]: [
@@ -274,7 +276,7 @@ async function getBookings(req, res, next) {
       data: result.rows,
     });
   } catch (error) {
-    console.error("Admin Get Bookings Error:", error);
+    console.error("Admin Get Bookings Error:", error?.name || "Error");
     return next(error);
   }
 }
@@ -358,13 +360,23 @@ async function getBookingDetails(req, res, next) {
       });
     }
 
+    auditLog({
+      actorId: req.user?.id ?? null,
+      actorRole: "admin",
+      action: "BOOKING_DETAILS_VIEWED",
+      targetType: "BOOKING",
+      targetId: bookingId,
+      outcome: "success",
+      requestId: req.headers["x-request-id"],
+    });
+
     return res.status(200).json({
       success: true,
       message: "Booking details fetched successfully",
       data: booking,
     });
   } catch (error) {
-    console.error("Admin Get Booking Details Error:", error);
+    console.error("Admin get booking details error:", error?.name || "Error");
     return next(error);
   }
 }

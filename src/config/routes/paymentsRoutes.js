@@ -11,6 +11,19 @@ const paymentController = require(
 const authMiddleware = require(
   "../../middleware/authMiddleware"
 );
+const rateLimits = require("../../middleware/rateLimits");
+
+
+/*
+ * Razorpay webhook receiver.
+ * Public endpoint authenticated by HMAC signature over the raw request body.
+ * Must be registered before any authenticated payment routes.
+ */
+router.post(
+  "/razorpay/webhook",
+  rateLimits.webhook,
+  paymentController.razorpayWebhook
+);
 
 
 /*
@@ -19,6 +32,7 @@ const authMiddleware = require(
 router.post(
   "/",
   authMiddleware,
+  rateLimits.payment,
   paymentController.createPayment
 );
 
@@ -30,6 +44,7 @@ router.post(
 router.post(
   "/razorpay/order",
   authMiddleware,
+  rateLimits.payment,
   paymentController.createRazorpayPaymentOrder
 );
 
@@ -40,6 +55,7 @@ router.post(
 router.post(
   "/razorpay/verify",
   authMiddleware,
+  rateLimits.payment,
   paymentController.verifyRazorpayPayment
 );
 
@@ -50,6 +66,7 @@ router.post(
 router.post(
   "/:payment_id/fail",
   authMiddleware,
+  rateLimits.payment,
   paymentController.markPaymentFailed
 );
 

@@ -1,16 +1,18 @@
+const { Op } = require("sequelize");
 const { City, User, Order, Event } = require("../models");
 const cloudinary = require("../cloudinary");
 
 async function selectCity(req, res, next) {
   try {
-    const { city_id } = req.body;
+    const { city_id } = req.body || {};
 
-    if (!city_id)
+    const parsedCityId = Number(city_id);
+    if (!Number.isInteger(parsedCityId) || parsedCityId <= 0)
       return res.status(400).json({ message: "city_id is required" });
 
     // Check city exists
     const city = await City.findOne({
-      where: { id: city_id },
+      where: { id: parsedCityId },
     });
 
     if (!city) return res.status(404).json({ message: "City not found" });
@@ -24,7 +26,7 @@ async function selectCity(req, res, next) {
 
     if (!user) return res.status(404).json({ message: "User not found" });
 
-    user.city_id = city_id;
+    user.city_id = parsedCityId;
     await user.save();
 
     return res.json({
@@ -88,17 +90,7 @@ async function getUserProfile(req, res, next) {
 
 async function updateUserProfile(req, res, next) {
   try {
-    console.log("========================================");
-    console.log("📥 PROFILE UPDATE REQUEST");
-    console.log("========================================");
-
-    // --------------------------------------------------
-    // 1. AUTHENTICATION CHECK
-    // --------------------------------------------------
-
     const userId = req.user?.id;
-
-    console.log("USER ID:", userId);
 
     if (!userId) {
       return res.status(401).json({
@@ -107,42 +99,7 @@ async function updateUserProfile(req, res, next) {
       });
     }
 
-    // --------------------------------------------------
-    // 2. READ REQUEST BODY
-    // --------------------------------------------------
-
-    const {
-      first_name,
-      last_name,
-      phone,
-      city_id,
-      email,
-    } = req.body;
-
-    console.log("BODY:", {
-      first_name,
-      last_name,
-      phone,
-      city_id,
-      email,
-    });
-
-    console.log(
-      "FILE:",
-      req.file
-        ? {
-          originalname: req.file.originalname,
-          mimetype: req.file.mimetype,
-          size: req.file.size,
-          path: req.file.path,
-          filename: req.file.filename,
-        }
-        : null
-    );
-
-    // --------------------------------------------------
-    // 3. FIND USER
-    // --------------------------------------------------
+    const { first_name, last_name, phone, city_id, email } = req.body || {};
 
     const user = await User.findByPk(userId);
 
@@ -153,30 +110,23 @@ async function updateUserProfile(req, res, next) {
       });
     }
 
-    // --------------------------------------------------
-    // 4. VALIDATE REQUIRED NAME FIELDS
-    // --------------------------------------------------
+    const parseName = (value, fallback, label) => {
+      if (value === undefined) return String(fallback || "").trim();
+      if (typeof value !== "string") return null;
+      const cleaned = value.trim();
+      if (!cleaned || cleaned.length > 100) return null;
+      return cleaned;
+    };
 
-    const finalFirstName =
-      first_name !== undefined
-        ? String(first_name).trim()
-        : String(user.first_name || "").trim();
+    const finalFirstName = parseName(first_name, user.first_name, "first_name");
+    const finalLastName = parseName(last_name, user.last_name, "last_name");
 
-    const finalLastName =
-      last_name !== undefined
-        ? String(last_name).trim()
-        : String(user.last_name || "").trim();
-
-    if (!finalFirstName || !finalLastName) {
+    if (finalFirstName === null || finalLastName === null) {
       return res.status(400).json({
         success: false,
-        message: "First name and last name are required",
+        message: "First name and last name are required (max 100 characters each)",
       });
     }
-
-    // --------------------------------------------------
-    // 5. BUILD UPDATE DATA
-    // --------------------------------------------------
 
     const updateData = {
       first_name: finalFirstName,
@@ -184,100 +134,93 @@ async function updateUserProfile(req, res, next) {
       full_name: `${finalFirstName} ${finalLastName}`.trim(),
     };
 
-    // --------------------------------------------------
-    // 6. OPTIONAL EMAIL
-    // --------------------------------------------------
-
     if (email !== undefined) {
-      const cleanEmail = String(email).trim();
-
+      if (typeof email !== "string") {
+        return res.status(400).json({ success: false, message: "Invalid email" });
+      }
+      const cleanEmail = email.trim().toLowerCase();
       if (cleanEmail.length > 0) {
+        if (
+          cleanEmail.length > 150 ||
+          !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)
+        ) {
+          return res.status(400).json({ success: false, message: "Invalid email" });
+        }
+        if (cleanEmail !== String(user.email || "").toLowerCase()) {
+          const existing = await User.findOne({
+            where: { email: cleanEmail, id: { [Op.ne]: userId } },
+            attributes: ["id"],
+          });
+          if (existing) {
+            return res.status(409).json({
+              success: false,
+              message: "Email is already in use",
+            });
+          }
+        }
         updateData.email = cleanEmail;
       }
     }
 
-    // --------------------------------------------------
-    // 7. OPTIONAL PHONE
-    // --------------------------------------------------
-
     if (phone !== undefined) {
-      updateData.phone = String(phone).trim();
+      if (phone === null) {
+        updateData.phone = null;
+      } else if (typeof phone !== "string") {
+        return res.status(400).json({ success: false, message: "Invalid phone number" });
+      } else {
+        const cleanPhone = phone.trim();
+        if (cleanPhone.length === 0) {
+          updateData.phone = null;
+        } else if (
+          cleanPhone.length > 20 ||
+          !/^\+?[0-9]{7,15}$/.test(cleanPhone.replace(/[\s-]/g, ""))
+        ) {
+          return res.status(400).json({ success: false, message: "Invalid phone number" });
+        } else {
+          updateData.phone = cleanPhone;
+        }
+      }
     }
-
-    // --------------------------------------------------
-    // 8. OPTIONAL CITY
-    // --------------------------------------------------
 
     if (city_id !== undefined && city_id !== "") {
       const parsedCityId = Number(city_id);
-
       if (!Number.isInteger(parsedCityId) || parsedCityId <= 0) {
-        return res.status(400).json({
-          success: false,
-          message: "Invalid city_id",
-        });
+        return res.status(400).json({ success: false, message: "Invalid city_id" });
       }
-
+      const city = await City.findByPk(parsedCityId, { attributes: ["id"] });
+      if (!city) {
+        return res.status(400).json({ success: false, message: "Invalid city_id" });
+      }
       updateData.city_id = parsedCityId;
     }
 
-    // --------------------------------------------------
-    // 9. PROFILE IMAGE
-    // --------------------------------------------------
-
-
-
     if (req.file) {
-      console.log("📸 NEW PROFILE IMAGE RECEIVED");
-
       if (!req.file.path) {
         return res.status(500).json({
           success: false,
-          message: "Profile image uploaded but Cloudinary URL is missing",
+          message: "Profile image upload failed",
         });
       }
-
       updateData.profile_image = req.file.path;
-
-      console.log("☁️ CLOUDINARY PROFILE IMAGE URL:", updateData.profile_image);
-    } else {
-      updateData.profile_image = user.profile_image || null;
-      console.log( "ℹ️ NO NEW PROFILE IMAGE - KEEPING EXISTING IMAGE");
     }
 
-    // --------------------------------------------------
-    // 10. DEBUG UPDATE DATA
-    // --------------------------------------------------
-
-    console.log("📝 FINAL PROFILE UPDATE DATA:");
-    console.log(updateData);
-
-    // --------------------------------------------------
-    // 11. UPDATE DATABASE
-    // --------------------------------------------------
-
-    await user.update(updateData);
-
-    // --------------------------------------------------
-    // 12. RELOAD USER FROM DATABASE
-    // --------------------------------------------------
+    try {
+      await user.update(updateData);
+    } catch (updateError) {
+      if (updateError?.name === "SequelizeUniqueConstraintError") {
+        return res.status(409).json({
+          success: false,
+          message: "Email is already in use",
+        });
+      }
+      throw updateError;
+    }
 
     await user.reload();
-
-    console.log("========================================");
-    console.log("✅ PROFILE DATABASE UPDATE SUCCESS");
-    console.log("USER ID:", user.id);
-    console.log("PROFILE IMAGE:", user.profile_image);
-    console.log("========================================");
-
-    // --------------------------------------------------
-    // 13. RETURN SINGLE CONSISTENT RESPONSE
-    // --------------------------------------------------
 
     return res.status(200).json({
       success: true,
       message: "Profile updated successfully",
-
       data: {
         id: user.id,
         first_name: user.first_name,
@@ -291,18 +234,13 @@ async function updateUserProfile(req, res, next) {
       },
     });
   } catch (error) {
-    console.error("========================================");
-    console.error("❌ PROFILE UPDATE ERROR");
-    console.error(error);
-    console.error("========================================");
-
+    console.error("Profile update error:", error?.message || "unknown");
     return res.status(500).json({
       success: false,
       message: "Profile update failed",
     });
   }
 }
-
 
 
 async function getUserProfileStats(req, res) {
@@ -404,7 +342,7 @@ async function getUserProfileStats(req, res) {
       },
     });
   } catch (error) {
-    console.error("User profile stats error:", error);
+    console.error("User profile stats error:", error?.name || "Error");
     return res.status(500).json({
       success: false,
       message: "Failed to fetch user profile stats",
@@ -427,6 +365,7 @@ async function getAllUsers(req, res) {
         "created_at",
       ],
       order: [["created_at", "DESC"]],
+      limit: 1000,
     });
 
     return res.json({
@@ -435,7 +374,7 @@ async function getAllUsers(req, res) {
       data: users,
     });
   } catch (error) {
-    console.error("Error fetching users:", error);
+    console.error("Error fetching users:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,

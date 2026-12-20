@@ -110,6 +110,27 @@ const CREATE_TABLE_STATEMENTS = [
     `,
   },
   {
+    label: "audit_logs",
+    sql: `
+      CREATE TABLE IF NOT EXISTS \`audit_logs\` (
+        \`id\` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+        \`actor_id\` INT NULL,
+        \`actor_role\` VARCHAR(30) NULL,
+        \`action\` VARCHAR(100) NOT NULL,
+        \`target_type\` VARCHAR(50) NULL,
+        \`target_id\` VARCHAR(100) NULL,
+        \`outcome\` VARCHAR(20) NOT NULL DEFAULT 'success',
+        \`request_id\` VARCHAR(100) NULL,
+        \`details\` JSON NULL,
+        \`created_at\` TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY (\`id\`),
+        KEY \`idx_audit_logs_actor\` (\`actor_id\`),
+        KEY \`idx_audit_logs_action\` (\`action\`),
+        KEY \`idx_audit_logs_created_at\` (\`created_at\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `,
+  },
+  {
     label: "notifications",
     sql: `
       CREATE TABLE IF NOT EXISTS \`notifications\` (
@@ -148,6 +169,24 @@ async function ensureColumn(table, column, definition) {
   }
 }
 
+async function ensureUniqueIndex(table, indexName, columns) {
+  const [rows] = await sequelize.query(
+    `SELECT COUNT(*) AS total
+       FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE()
+        AND TABLE_NAME = ?
+        AND INDEX_NAME = ?`,
+    { replacements: [table, indexName] },
+  );
+
+  if (Number(rows?.[0]?.total || 0) === 0) {
+    const columnList = columns.map((column) => `\`${column}\``).join(", ");
+    await sequelize.query(
+      `ALTER TABLE \`${table}\` ADD UNIQUE KEY \`${indexName}\` (${columnList})`,
+    );
+  }
+}
+
 async function ensureSchema() {
   const failures = [];
 
@@ -178,6 +217,21 @@ async function ensureSchema() {
         error.message,
       );
     }
+  }
+
+  // Durable idempotency for withdrawal creation requests.
+  try {
+    await ensureColumn("withdrawals", "idempotency_key", "VARCHAR(128) NULL");
+    await ensureUniqueIndex("withdrawals", "withdrawals_organizer_idempotency_unique", [
+      "organizer_id",
+      "idempotency_key",
+    ]);
+  } catch (error) {
+    failures.push("withdrawals.idempotency_key");
+    console.error(
+      "Schema check failed for withdrawals.idempotency_key:",
+      error.message,
+    );
   }
 
   // Columns required by the Notification model. Older databases may still

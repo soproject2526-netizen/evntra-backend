@@ -44,7 +44,7 @@ async function acceptInvitesForBooking({ userId, eventId }) {
       }))
     );
   } catch (error) {
-    console.error('Invite acceptance sync failed:', error.message || error);
+    console.error('Invite acceptance sync failed:', error?.name || 'Error');
   }
 }
 

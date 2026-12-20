@@ -34,31 +34,61 @@ async function listEvents(req, res, next) {
       sort = 'date'
     } = req.query;
 
-    const pageNum = Math.max(1, parseInt(page, 10) || DEFAULT_PAGE);
+    const pageNum = Math.min(200, Math.max(1, parseInt(page, 10) || DEFAULT_PAGE));
     const limitNum = Math.min(50, Math.max(1, parseInt(limit, 10) || DEFAULT_LIMIT));
     const offset = (pageNum - 1) * limitNum;
 
-    const where = { status: 'published' };
-    if (city_id) where.city_id = city_id;
+    const positiveInt = (v) => {
+      const n = Number(v);
+      return Number.isSafeInteger(n) && n > 0 ? n : null;
+    };
+    const isoDate = (v) => {
+      if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
+      const d = new Date(`${v}T00:00:00`);
+      return Number.isNaN(d.getTime()) ? null : d;
+    };
 
-    if (q && q.trim().length) {
-      const escaped = q.trim();
+    const where = { status: 'published' };
+
+    if (city_id !== undefined) {
+      const cid = positiveInt(city_id);
+      if (!cid) return res.status(400).json({ message: 'Invalid city_id' });
+      where.city_id = cid;
+    }
+
+    if (category_id !== undefined) {
+      const cat = positiveInt(category_id);
+      if (!cat) return res.status(400).json({ message: 'Invalid category_id' });
+    }
+
+    if (subcategory_id !== undefined) {
+      const sub = positiveInt(subcategory_id);
+      if (!sub) return res.status(400).json({ message: 'Invalid subcategory_id' });
+    }
+
+    if (q !== undefined && typeof q === 'string' && q.trim().length) {
+      if (q.trim().length > 100) {
+        return res.status(400).json({ message: 'Search query too long' });
+      }
+      // Escape LIKE wildcards so users cannot force expensive unbounded scans.
+      const escaped = q.trim().replace(/[\\%_]/g, '\\$&');
       where[Op.or] = [
         { title: { [Op.like]: `%${escaped}%` } },
         { description: { [Op.like]: `%${escaped}%` } }
       ];
     }
 
-    if (date) {
-      // Single selected date (calendar)
-      where.start_time = {
-        [Op.between]: [
-          new Date(`${date} 00:00:00`),
-          new Date(`${date} 23:59:59`)
-        ]
-      };
+    if (date !== undefined) {
+      const d = isoDate(date);
+      if (!d) return res.status(400).json({ message: 'Invalid date' });
+      const end = new Date(d);
+      end.setHours(23, 59, 59, 999);
+      where.start_time = { [Op.between]: [d, end] };
     }
-    else if (range) {
+    else if (range !== undefined) {
+      if (!['today', 'tomorrow', 'weekend', 'next7'].includes(range)) {
+        return res.status(400).json({ message: 'Invalid range' });
+      }
       const now = new Date();
       let start, end;
 
@@ -102,10 +132,24 @@ async function listEvents(req, res, next) {
       if (start && end) {
         where.start_time = { [Op.between]: [start, end] };
       }
-    } else if (date_from || date_to) {
+    } else if (date_from !== undefined || date_to !== undefined) {
+      if (date_from !== undefined && !isoDate(date_from)) {
+        return res.status(400).json({ message: 'Invalid date_from' });
+      }
+      if (date_to !== undefined && !isoDate(date_to)) {
+        return res.status(400).json({ message: 'Invalid date_to' });
+      }
       where.start_time = {};
-      if (date_from) where.start_time[Op.gte] = new Date(`${date_from} 00:00:00`);
-      if (date_to) where.start_time[Op.lte] = new Date(`${date_to} 23:59:59`);
+      if (date_from) where.start_time[Op.gte] = isoDate(date_from);
+      if (date_to) {
+        const end = isoDate(date_to);
+        end.setHours(23, 59, 59, 999);
+        where.start_time[Op.lte] = end;
+      }
+      if (where.start_time[Op.gte] && where.start_time[Op.lte] &&
+          where.start_time[Op.gte] > where.start_time[Op.lte]) {
+        return res.status(400).json({ message: 'Invalid date range' });
+      }
     }
 
     const include = [
@@ -254,8 +298,8 @@ async function listEvents(req, res, next) {
 }
 async function getEventsFeed(req, res) {
   try {
-    const page = parseInt(req.query.page || 1, 10);
-    const limit = parseInt(req.query.limit || 10, 10);
+    const page = Math.min(200, Math.max(1, parseInt(req.query.page || 1, 10) || 1));
+    const limit = Math.min(50, Math.max(1, parseInt(req.query.limit || 10, 10) || 10));
     const offset = (page - 1) * limit;
 
     const { rows, count } = await Event.findAndCountAll({
@@ -323,7 +367,7 @@ async function getEventsFeed(req, res) {
     });
 
   } catch (error) {
-    console.error("GET EVENTS FEED ERROR:", error);
+    console.error("GET EVENTS FEED ERROR:", error?.name || "Error");
     return res.status(500).json({
       message: "Failed to fetch events"
     });

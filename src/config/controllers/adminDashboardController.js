@@ -96,7 +96,7 @@ async function getDashboardStats(req, res) {
       },
     });
   } catch (error) {
-    console.error("Admin Dashboard Stats Error:", error);
+    console.error("Admin Dashboard Stats Error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,

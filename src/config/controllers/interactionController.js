@@ -14,10 +14,13 @@ async function toggleLike(req, res, next) {
   const userId = req.user.id;
   const eventId = parseInt(req.params.id, 10);
 
+  if (!Number.isSafeInteger(eventId) || eventId <= 0) {
+    return res.status(400).json({ success: false, message: 'Invalid event ID' });
+  }
+
   const t = await sequelize.transaction();
 
   try {
-    console.log("👍 LIKE REQUEST:", { userId, eventId });
 
     const event = await Event.findByPk(eventId, { transaction: t });
 
@@ -62,7 +65,7 @@ async function toggleLike(req, res, next) {
 
   } catch (err) {
     await t.rollback();
-    console.error("❌ LIKE ERROR:", err);
+    console.error("❌ LIKE ERROR:", err?.name || "Error");
     return res.status(500).json({
       success: false,
       message: "Failed to toggle like"
@@ -80,8 +83,16 @@ async function toggleFavorite(req, res, next) {
   const user = req.user;
   if (!user) return res.status(401).json({ message: 'Authentication required' });
   const userId = user.id;
-  const eventId = req.params.id;
+  const eventId = Number(req.params.id);
+
+  if (!Number.isSafeInteger(eventId) || eventId <= 0) {
+    return res.status(400).json({ success: false, message: 'Invalid event ID' });
+  }
+
   try {
+    const event = await Event.findByPk(eventId, { attributes: ['id'] });
+    if (!event) return res.status(404).json({ success: false, message: 'Event not found' });
+
     const existing = await Favorite.findOne({ where: { user_id: userId, event_id: eventId } });
     if (existing) {
       await existing.destroy();
@@ -100,11 +111,28 @@ async function toggleFavorite(req, res, next) {
 async function logShare(req, res, next) {
   try {
     const user = req.user || null;
-    const eventId = req.params.id;
-    const { platform } = req.body;
-    const share = await Share.create({ user_id: user ? user.id : null, event_id: eventId, platform: platform || null });
+    const eventId = Number(req.params.id);
+
+    if (!Number.isSafeInteger(eventId) || eventId <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid event ID' });
+    }
+
+    const event = await Event.findByPk(eventId, { attributes: ['id'] });
+    if (!event) return res.status(404).json({ success: false, message: 'Event not found' });
+
+    let platform = null;
+    if (req.body?.platform !== undefined && req.body?.platform !== null && req.body?.platform !== '') {
+      if (typeof req.body.platform !== 'string') {
+        return res.status(400).json({ success: false, message: 'Invalid platform' });
+      }
+      platform = req.body.platform.trim().slice(0, 50) || null;
+    }
+
+    const share = await Share.create({ user_id: user ? user.id : null, event_id: eventId, platform });
     return res.status(201).json({ id: share.id, event_id: share.event_id, platform: share.platform, created_at: share.created_at });
-  } catch (err) { next(err); }
+  } catch (err) {
+    next(err);
+  }
 }
 
 /**
@@ -136,7 +164,7 @@ async function listComments(req, res, next) {
     let page = parseInt(req.query.page || '1', 10);
     let limit = parseInt(req.query.limit || '20', 10);
 
-    if (!Number.isInteger(page) || page < 1) {
+    if (!Number.isInteger(page) || page < 1 || page > 10000) {
       page = 1;
     }
 
@@ -187,7 +215,7 @@ async function listComments(req, res, next) {
       data: rows,
     });
   } catch (err) {
-    console.error('❌ LIST COMMENTS ERROR:', err);
+    console.error('❌ LIST COMMENTS ERROR:', err?.name || "Error");
     return next(err);
   }
 }
@@ -342,7 +370,7 @@ async function createComment(req, res, next) {
       await transaction.rollback();
     }
 
-    console.error('❌ CREATE COMMENT ERROR:', err);
+    console.error('❌ CREATE COMMENT ERROR:', err?.name || "Error");
 
     return next(err);
   }

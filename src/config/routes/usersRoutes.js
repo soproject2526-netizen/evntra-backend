@@ -12,6 +12,7 @@ const {
 
 const protect = require("../../middleware/requireAuth");
 const adminOnly = require("../../middleware/adminOnly");
+const rateLimits = require("../../middleware/rateLimits");
 
 // ======================================================
 // USER PROFILE ROUTES
@@ -29,6 +30,7 @@ router.get(
 router.put(
   "/profile/update",
   protect,
+  rateLimits.profileUpload,
   upload.single("profile_image"),
   updateUserProfile
 );
@@ -52,6 +54,7 @@ router.get(
 router.post(
   "/select-city",
   protect,
+  rateLimits.profileUpload,
   selectCity
 );
 

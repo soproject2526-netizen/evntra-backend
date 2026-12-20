@@ -7,6 +7,11 @@ const {
   Withdrawal,
 } = require("../config/models");
 
+const roundMoney = (value) => {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round((n + Number.EPSILON) * 100) / 100 : 0;
+};
+
 exports.getOrganizerWallet = async (organizerId, options = {}) => {
   const { transaction } = options;
 
@@ -50,16 +55,15 @@ exports.getOrganizerWallet = async (organizerId, options = {}) => {
         transaction,
       });
 
-      totalRevenue = Number(revenueResult?.total_revenue || 0);
+      totalRevenue = roundMoney(revenueResult?.total_revenue || 0);
     }
 
     // 3. Existing platform fee assumption.
     // The 10% rate requires separate business-policy approval.
-    const platformFee =
-      Math.round(totalRevenue * 0.1 * 100) / 100;
+    const platformFee = roundMoney(totalRevenue * 0.1);
 
     // 4. Net earnings.
-    const netEarnings = totalRevenue - platformFee;
+    const netEarnings = roundMoney(totalRevenue - platformFee);
 
     // 5. Approved withdrawals.
     const withdrawnResult = await Withdrawal.sum("amount", {
@@ -70,7 +74,7 @@ exports.getOrganizerWallet = async (organizerId, options = {}) => {
       transaction,
     });
 
-    const withdrawnAmount = Number(withdrawnResult || 0);
+    const withdrawnAmount = roundMoney(withdrawnResult || 0);
 
     // 6. Pending withdrawals.
     const pendingResult = await Withdrawal.sum("amount", {
@@ -81,12 +85,12 @@ exports.getOrganizerWallet = async (organizerId, options = {}) => {
       transaction,
     });
 
-    const pendingAmount = Number(pendingResult || 0);
+    const pendingAmount = roundMoney(pendingResult || 0);
 
     // 7. Available balance.
     const availableBalance = Math.max(
       0,
-      netEarnings - withdrawnAmount - pendingAmount,
+      roundMoney(netEarnings - withdrawnAmount - pendingAmount),
     );
 
     return {
@@ -98,7 +102,7 @@ exports.getOrganizerWallet = async (organizerId, options = {}) => {
       available_balance: availableBalance,
     };
   } catch (error) {
-    console.error("Organizer wallet service error:", error);
+    console.error("Organizer wallet service error:", error?.name || "Error");
     throw error;
   }
 };
