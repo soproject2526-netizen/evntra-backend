@@ -7,6 +7,7 @@ module.exports = (sequelize, DataTypes) => {
     tableName: 'favorites',
     underscored: true,
     timestamps: true,
+    updatedAt: false,
     indexes: [{ unique: true, fields: ['user_id','event_id'] }]
   });
   return Favorite;

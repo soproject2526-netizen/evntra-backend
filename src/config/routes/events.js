@@ -1,8 +1,6 @@
 const express = require('express');
 const router = express.Router();
 const authOptional = require('../../middleware/authOptional');
-const upload = require('../../middleware/upload');
-const eventController = require("../controllers/eventController");
 
 let listEvents, getEventDetail;
 try {
@@ -18,14 +16,9 @@ try {
 } catch (e) {
   console.error('ERROR: eventDetailController require failed:', e.message);
 }
-router.get('/__test/:id', (req, res) => {
-  return res.json({ ok: true, testedId: req.params.id });
-});
 
-router.get('/',listEvents);
-router.get('/:id',getEventDetail);
-// Update event media
-router.put("/events/:id",eventController.updateEventMedia);
-router.post("/events/upload-media",upload.single("media"),eventController.uploadEventMedia);
+// Public read-only event listing/detail (duplicate mount kept harmless).
+router.get('/', authOptional, listEvents);
+router.get('/:id', authOptional, getEventDetail);
 
 module.exports = router;

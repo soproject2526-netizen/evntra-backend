@@ -2,11 +2,10 @@ const express = require('express');
 const router = express.Router();
 
 const organizerBusinessController = require('../../controllers/organizerBusinessController');
+const requireAuth = require('../../../middleware/requireAuth');
 
-// Create or Update Business Info
-router.post('/:organizerId/business-info', organizerBusinessController.upsertBusinessInfo);
-
-// Get Business Info (optional but recommended)
-router.get('/:organizerId/business-info', organizerBusinessController.getBusinessInfo);
+// Organizer must be authenticated; ownership of :organizerId is checked in the controller.
+router.post('/:organizerId/business-info', requireAuth, organizerBusinessController.upsertBusinessInfo);
+router.get('/:organizerId/business-info', requireAuth, organizerBusinessController.getBusinessInfo);
 
 module.exports = router;

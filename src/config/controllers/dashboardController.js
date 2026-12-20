@@ -8,7 +8,8 @@ const {
   EventMedia,
   Like,
   Comment,
-  Notification
+  Notification,
+  User
 } = require('../models');
 
 const DEFAULT_PAGE = 1;
@@ -30,6 +31,12 @@ async function getDashboard(req, res, next) {
   try {
     const user = req.user || null;
     const userId = user ? user.id : null;
+
+    const userRecord = userId
+      ? await User.findByPk(userId, {
+        attributes: ['id', 'full_name', 'first_name', 'profile_image', 'city_id']
+      })
+      : null;
 
     // query params with safe defaults
     const {
@@ -224,14 +231,16 @@ async function getDashboard(req, res, next) {
     }
 
     // 10) Determine selected city id
-    const selectedCityId = city_id || (user && user.preferred_city_id) || (cities.length ? cities[0].id : null);
+    const selectedCityId = city_id || (userRecord && userRecord.city_id) || (cities.length ? cities[0].id : null);
     const citiesResp = cities.map(c => ({ id: c.id, name: c.name, slug: c.slug, is_selected: (c.id === Number(selectedCityId)) }));
 
-    const displayName = user?.full_name || user?.name || user?.first_name || 'there';
+    const displayName = userRecord?.full_name || userRecord?.first_name || user?.full_name || user?.name || 'there';
 
     // 11) Return aggregated response
     return res.json({
-      user: user ? { id: user.id, name: displayName, avatar_url: user.avatar_url || user.profile_image || null } : null,
+      user: userRecord
+        ? { id: userRecord.id, name: displayName, avatar_url: userRecord.profile_image || user?.avatar_url || null }
+        : (user ? { id: user.id, name: displayName, avatar_url: user.avatar_url || user.profile_image || null } : null),
       greeting: user ? `Hi ${displayName} 👋` : 'Hi 👋',
       cities: citiesResp,
       categories, // includes nested subcategories

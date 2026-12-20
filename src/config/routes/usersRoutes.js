@@ -11,6 +11,7 @@ const {
 } = require("../controllers/userController");
 
 const protect = require("../../middleware/requireAuth");
+const adminOnly = require("../../middleware/adminOnly");
 
 // ======================================================
 // USER PROFILE ROUTES
@@ -43,6 +44,7 @@ router.get(
 router.get(
   "/admin/users",
   protect,
+  adminOnly,
   getAllUsers
 );
 

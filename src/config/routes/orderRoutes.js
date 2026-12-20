@@ -9,6 +9,7 @@ const orderController = require("../controllers/orderController");
 const authMiddleware = require(
   "../../middleware/authMiddleware"
 );
+const adminOnly = require("../../middleware/adminOnly");
 
 
 /*
@@ -32,6 +33,7 @@ router.post(
 router.get(
   "/",
   authMiddleware,
+  adminOnly,
   orderController.getAllOrders
 );
 

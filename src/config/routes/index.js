@@ -229,10 +229,13 @@ router.use(
  * This route must NOT be used as a real payment gateway.
  */
 
-router.use(
-  "/sandbox-payments",
-  require("./sandboxRoutes")
-);
+// Sandbox payment endpoints are strictly non-production.
+if (process.env.NODE_ENV !== 'production') {
+  router.use(
+    "/sandbox-payments",
+    require("./sandboxRoutes")
+  );
+}
 
 /*
  * ============================================================

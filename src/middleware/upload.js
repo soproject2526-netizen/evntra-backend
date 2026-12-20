@@ -1,31 +1,26 @@
 const multer = require("multer");
 const path = require("path");
-const fs = require("fs");
 
-const EVENTS_UPLOAD_DIR = path.resolve(process.cwd(), 'uploads/events');
-
-// Ensure uploads/events folder exists
-if (!fs.existsSync(EVENTS_UPLOAD_DIR)) {
-  fs.mkdirSync(EVENTS_UPLOAD_DIR, { recursive: true });
-}
+const ALLOWED_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
+const ALLOWED_EXT = new Set([".jpg", ".jpeg", ".png", ".webp"]);
 
 const storage = multer.memoryStorage();
 
 const fileFilter = (req, file, cb) => {
-  console.log("MIME TYPE:", file.mimetype); //  DEBUG
+  const ext = path.extname(file.originalname || "").toLowerCase();
 
-  if (
-    file.mimetype.startsWith('image/') ||
-    file.mimetype.startsWith('video/')
-  ) {
+  if (ALLOWED_MIME.has(file.mimetype) && ALLOWED_EXT.has(ext)) {
     cb(null, true);
   } else {
-    cb(new Error('Only images and videos are allowed'), false);
+    cb(new Error("Only JPG, PNG and WebP images are allowed"), false);
   }
 };
 
 module.exports = multer({
   storage,
   fileFilter,
-  limits: { fileSize: 50 * 1024 * 1024 }
+  limits: {
+    fileSize: 5 * 1024 * 1024,
+    files: 1,
+  },
 });

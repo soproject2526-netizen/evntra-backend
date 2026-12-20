@@ -1,79 +1,77 @@
-const jwt = require('jsonwebtoken');
-const { ChatRoomMoreInfo, ChatMessage } = require('../models');
+const { ChatRoomMoreInfo, ChatMessage, User } = require('../config/models');
+const { Op } = require('sequelize');
+const { verifyToken } = require('../utils/jwt');
 
-const onlineUsers = new Map(); // OK for single server
+const onlineUsers = new Map();
 
-module.exports = io => {
-
-  /**
-   * AUTH MIDDLEWARE FOR SOCKET
-   */
-  io.use((socket, next) => {
+module.exports = (io) => {
+  io.use(async (socket, next) => {
     try {
       const token = socket.handshake.auth?.token;
-      if (!token) return next(new Error('Unauthorized'));
+      if (typeof token !== 'string' || !token) return next(new Error('Unauthorized'));
 
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      socket.user = { id: decoded.id };
+      const decoded = verifyToken(token);
+      if (!decoded || !decoded.id) return next(new Error('Unauthorized'));
 
-      next();
+      const user = await User.findByPk(decoded.id, { attributes: ['id'] });
+      if (!user) return next(new Error('Unauthorized'));
+
+      socket.user = { id: user.id };
+      return next();
     } catch (err) {
-      next(new Error('Unauthorized'));
+      return next(new Error('Unauthorized'));
     }
   });
 
-  io.on('connection', socket => {
+  io.on('connection', (socket) => {
     const userId = socket.user.id;
+    const buckets = [];
 
-    // Mark user online
     onlineUsers.set(userId, socket.id);
 
-    /**
-     * JOIN CHAT ROOM
-     */
-    socket.on('join-room', async roomId => {
+    socket.on('join-room', async (roomId) => {
       try {
+        const id = Number(roomId);
+        if (!Number.isSafeInteger(id) || id <= 0) {
+          return socket.emit('error', 'Access denied');
+        }
+
         const room = await ChatRoomMoreInfo.findOne({
           where: {
-            id: roomId,
-            [require('sequelize').Op.or]: [
-              { user_id: userId },
-              { organizer_id: userId }
-            ]
-          }
+            id,
+            [Op.or]: [{ user_id: userId }, { organizer_id: userId }],
+          },
         });
 
         if (!room) {
           return socket.emit('error', 'Access denied');
         }
 
-        socket.join(`chat:${roomId}`);
+        socket.join(`chat:${id}`);
       } catch (err) {
-        console.error('Join room error:', err);
         socket.emit('error', 'Failed to join room');
       }
     });
 
-    /**
-     * SEND MESSAGE
-     */
-    socket.on('send-message', async payload => {
+    socket.on('send-message', async (payload = {}) => {
       try {
-        const { roomId, message } = payload;
+        const roomId = Number(payload.roomId);
+        const message = typeof payload.message === 'string' ? payload.message.trim().slice(0, 4000) : '';
 
-        if (!roomId || !message) {
+        if (!Number.isSafeInteger(roomId) || roomId <= 0 || !message) {
           return socket.emit('error', 'Invalid payload');
         }
 
-        // Validate membership
+        const now = Date.now();
+        while (buckets.length && now - buckets[0] > 60000) buckets.shift();
+        if (buckets.length >= 30) return socket.emit('error', 'Too many messages');
+        buckets.push(now);
+
         const room = await ChatRoomMoreInfo.findOne({
           where: {
             id: roomId,
-            [require('sequelize').Op.or]: [
-              { user_id: userId },
-              { organizer_id: userId }
-            ]
-          }
+            [Op.or]: [{ user_id: userId }, { organizer_id: userId }],
+          },
         });
 
         if (!room) {
@@ -83,7 +81,7 @@ module.exports = io => {
         const msg = await ChatMessage.create({
           chat_room_id: roomId,
           sender_id: userId,
-          message
+          message,
         });
 
         io.to(`chat:${roomId}`).emit('new-message', {
@@ -91,18 +89,13 @@ module.exports = io => {
           chat_room_id: roomId,
           sender_id: userId,
           message: msg.message,
-          created_at: msg.created_at
+          created_at: msg.created_at,
         });
-
       } catch (err) {
-        console.error('Send message error:', err);
         socket.emit('error', 'Message send failed');
       }
     });
 
-    /**
-     * DISCONNECT
-     */
     socket.on('disconnect', () => {
       onlineUsers.delete(userId);
     });

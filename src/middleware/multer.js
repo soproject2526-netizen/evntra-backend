@@ -1,8 +1,14 @@
 const fs = require("fs");
 const multer = require("multer");
+const crypto = require("crypto");
 const path = require("path");
 
-// STORAGE CONFIG
+const ALLOWED_MIME = new Map([
+  ["image/jpeg", [".jpg", ".jpeg"]],
+  ["image/png", [".png"]],
+  ["image/webp", [".webp"]],
+]);
+
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
     const dir = "uploads/profile_images";
@@ -15,32 +21,28 @@ const storage = multer.diskStorage({
   },
 
   filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname);
-    const filename = `user_${req.user.id}_${Date.now()}${ext}`;
+    const ext = path.extname(file.originalname || "").toLowerCase();
+    const filename = `user_${req.user.id}_${crypto.randomBytes(16).toString("hex")}${ext}`;
     cb(null, filename);
   },
 });
 
-// FILE FILTER (allow only images)
 const fileFilter = (req, file, cb) => {
-  const allowedTypes = /jpg|jpeg|png|webp/;
+  const allowedExts = ALLOWED_MIME.get(file.mimetype);
+  const ext = path.extname(file.originalname || "").toLowerCase();
 
-  const ext = allowedTypes.test(path.extname(file.originalname).toLowerCase());
-
-  const mime = allowedTypes.test(file.mimetype);
-
-  if (ext && mime) {
-    cb(null, true);
-  } else {
-    cb(new Error("Only image files are allowed"));
+  if (allowedExts && allowedExts.includes(ext)) {
+    return cb(null, true);
   }
+
+  return cb(new Error("Only JPG, PNG and WebP images are allowed"));
 };
 
-// MULTER INSTANCE
 const upload = multer({
   storage,
   limits: {
     fileSize: 5 * 1024 * 1024, // 5MB limit
+    files: 1,
   },
   fileFilter,
 });

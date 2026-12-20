@@ -443,7 +443,6 @@ async function createEvent(req, res) {
       success: false,
       message:
         "Event creation failed",
-      error: error.message,
     });
   }
 }
@@ -497,6 +496,13 @@ async function becomeOrganizer(req, res) {
 // 🟢 UPLOAD SINGLE EVENT MEDIA TO CLOUDINARY
 async function uploadEventMedia(req, res) {
   try {
+    if (!req.user || !["organizer", "admin"].includes(req.user.role)) {
+      return res.status(403).json({
+        success: false,
+        message: "Organizer access only",
+      });
+    }
+
     if (!req.file) {
       return res.status(400).json({
         success: false,
@@ -551,7 +557,6 @@ async function uploadEventMedia(req, res) {
     return res.status(500).json({
       success: false,
       message: "Media upload failed",
-      error: error.message
     });
   }
 }
@@ -788,7 +793,6 @@ async function updateEventMedia(req, res) {
     return res.status(500).json({
       success: false,
       message: "Media upload failed",
-      error: error.message
     });
   }
 }

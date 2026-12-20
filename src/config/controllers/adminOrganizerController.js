@@ -42,7 +42,7 @@ exports.getOrganizers = async (req, res) => {
         "email",
         "phone",
         "role",
-        "createdAt",
+        "created_at",
       ],
       include: [
         {
@@ -58,7 +58,7 @@ exports.getOrganizers = async (req, res) => {
           required: false,
         },
       ],
-      order: [["createdAt", "DESC"]],
+      order: [["created_at", "DESC"]],
       limit,
       offset,
       distinct: true,
@@ -75,7 +75,7 @@ exports.getOrganizers = async (req, res) => {
         email: data.email,
         phone: data.phone,
         role: data.role,
-        created_at: data.createdAt,
+        created_at: data.created_at,
         kyc: data.kyc
           ? {
               id: data.kyc.id,
@@ -147,7 +147,7 @@ exports.getOrganizerDetails = async (req, res) => {
         "email",
         "phone",
         "role",
-        "createdAt",
+        "created_at",
       ],
       include: [
         {
@@ -188,7 +188,7 @@ exports.getOrganizerDetails = async (req, res) => {
           email: data.email,
           phone: data.phone,
           role: data.role,
-          created_at: data.createdAt,
+          created_at: data.created_at,
         },
         kyc: data.kyc
           ? {

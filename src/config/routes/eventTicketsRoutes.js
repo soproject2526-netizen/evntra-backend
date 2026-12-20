@@ -9,19 +9,22 @@ const {
   deleteEventTicket,
 } = require("../controllers/eventTicketController");
 
-// Create tickets
-router.post("/", createEventTickets);
+const requireAuth = require("../../middleware/requireAuth");
+const adminOnly = require("../../middleware/adminOnly");
 
-// Get tickets by event
+// Organizer creates ticket types for their own event (checked in controller).
+router.post("/", requireAuth, createEventTickets);
+
+// Public: tickets for an event
 router.get("/events/:eventId/tickets", getEventTickets);
 
 // Admin - all tickets
-router.get("/", getAllEventTickets);
+router.get("/", requireAuth, adminOnly, getAllEventTickets);
 
-// Update ticket
-router.put("/:id", updateEventTicket);
+// Organizer updates ticket (ownership checked in controller)
+router.put("/:id", requireAuth, updateEventTicket);
 
-// Delete ticket
-router.delete("/:id", deleteEventTicket);
+// Organizer deletes ticket (ownership checked in controller)
+router.delete("/:id", requireAuth, deleteEventTicket);
 
 module.exports = router;

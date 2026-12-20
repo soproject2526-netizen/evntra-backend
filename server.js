@@ -1,5 +1,11 @@
-// src/server.js (updated)
+// src/server.js
 require('dotenv').config();
+
+if (!process.env.JWT_SECRET) {
+  console.error('FATAL: JWT_SECRET is not configured');
+  process.exit(1);
+}
+
 const app = require('./src/app');
 const http = require('http');
 const server = http.createServer(app);
@@ -8,7 +14,12 @@ const ensureSchema = require('./src/config/ensureSchema');
 
 const io = initSocket(server);
 
-const PORT = process.env.PORT || 4000;
+const PORT = Number(process.env.PORT) || 4000;
+
+// Protect against slowloris / hung requests
+server.requestTimeout = 60 * 1000;
+server.headersTimeout = 30 * 1000;
+server.keepAliveTimeout = 20 * 1000;
 
 (async () => {
   try {

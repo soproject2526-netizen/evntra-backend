@@ -2,17 +2,33 @@ const { EventTicket, Event, sequelize } = require("../models");
 
 const TICKET_TYPES = ["VIP", "GENERAL"];
 
+function isOwnerOrAdmin(user, event) {
+  if (!user || !event) return false;
+  if (user.role === "admin") return true;
+  return Number(event.organizer_id) === Number(user.id);
+}
+
+function parsePositiveNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function parsePositiveInt(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : null;
+}
+
 /**
  * POST /api/event-tickets
- * Create ticket types for an event
+ * Create ticket types for an event (owner organizer or admin only)
  */
 async function createEventTickets(req, res, next) {
   const t = await sequelize.transaction();
 
   try {
-    const { event_id, tickets } = req.body;
+    const { event_id, tickets } = req.body || {};
 
-    if (!event_id || !tickets || !Array.isArray(tickets)) {
+    if (!event_id || !Array.isArray(tickets) || tickets.length === 0 || tickets.length > 20) {
       await t.rollback();
       return res.status(400).json({
         message: "event_id and tickets array are required",
@@ -25,31 +41,40 @@ async function createEventTickets(req, res, next) {
       return res.status(404).json({ message: "Event not found" });
     }
 
+    if (!isOwnerOrAdmin(req.user, event)) {
+      await t.rollback();
+      return res.status(403).json({ message: "Not allowed to manage tickets for this event" });
+    }
+
+    const normalized = [];
+
     for (const ticket of tickets) {
-      if (!ticket.ticket_type || !TICKET_TYPES.includes(ticket.ticket_type)) {
+      if (!ticket || !TICKET_TYPES.includes(ticket.ticket_type)) {
         await t.rollback();
         return res.status(400).json({
           message: `Invalid ticket type. Allowed: ${TICKET_TYPES.join(", ")}`,
         });
       }
 
-      if (ticket.price == null || ticket.quantity == null) {
+      const price = Number(ticket.price);
+      const quantity = parsePositiveInt(ticket.quantity);
+
+      if (!Number.isFinite(price) || price < 0 || quantity == null) {
         await t.rollback();
         return res.status(400).json({
-          message: "Ticket price and quantity are required",
+          message: "Invalid ticket price or quantity",
         });
       }
+
+      normalized.push({
+        event_id: event.id,
+        ticket_type: ticket.ticket_type,
+        price,
+        quantity,
+      });
     }
 
-    const createdTickets = await EventTicket.bulkCreate(
-      tickets.map((ticket) => ({
-        event_id,
-        ticket_type: ticket.ticket_type,
-        price: ticket.price,
-        quantity: ticket.quantity,
-      })),
-      { transaction: t },
-    );
+    const createdTickets = await EventTicket.bulkCreate(normalized, { transaction: t });
 
     await t.commit();
 
@@ -64,7 +89,7 @@ async function createEventTickets(req, res, next) {
 }
 
 /**
- * GET /api/events/:eventId/tickets
+ * GET /api/event-tickets/events/:eventId/tickets
  */
 async function getEventTickets(req, res, next) {
   try {
@@ -91,13 +116,13 @@ async function getEventTickets(req, res, next) {
 }
 
 /**
- * GET /api/event-tickets
- * Admin/debug
+ * GET /api/event-tickets  (admin only)
  */
 async function getAllEventTickets(req, res, next) {
   try {
     const tickets = await EventTicket.findAll({
       order: [["id", "DESC"]],
+      limit: 500,
       include: [
         {
           model: Event,
@@ -118,19 +143,43 @@ async function getAllEventTickets(req, res, next) {
 
 /**
  * PUT /api/event-tickets/:id
- * Update ticket
  */
 async function updateEventTicket(req, res, next) {
   try {
     const { id } = req.params;
-    const { price, quantity } = req.body;
+    const { price, quantity } = req.body || {};
 
     const ticket = await EventTicket.findByPk(id);
     if (!ticket) {
       return res.status(404).json({ message: "Ticket not found" });
     }
 
-    await ticket.update({ price, quantity });
+    const event = await Event.findByPk(ticket.event_id);
+    if (!isOwnerOrAdmin(req.user, event)) {
+      return res.status(403).json({ message: "Not allowed to update this ticket" });
+    }
+
+    const updates = {};
+    if (price !== undefined) {
+      const p = Number(price);
+      if (!Number.isFinite(p) || p < 0) {
+        return res.status(400).json({ message: "Invalid price" });
+      }
+      updates.price = p;
+    }
+    if (quantity !== undefined) {
+      const q = parsePositiveInt(quantity);
+      if (q == null) {
+        return res.status(400).json({ message: "Invalid quantity" });
+      }
+      updates.quantity = q;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      return res.status(400).json({ message: "Nothing to update" });
+    }
+
+    await ticket.update(updates);
 
     return res.json({
       message: "Ticket updated successfully",
@@ -151,6 +200,11 @@ async function deleteEventTicket(req, res, next) {
     const ticket = await EventTicket.findByPk(id);
     if (!ticket) {
       return res.status(404).json({ message: "Ticket not found" });
+    }
+
+    const event = await Event.findByPk(ticket.event_id);
+    if (!isOwnerOrAdmin(req.user, event)) {
+      return res.status(403).json({ message: "Not allowed to delete this ticket" });
     }
 
     await ticket.destroy();

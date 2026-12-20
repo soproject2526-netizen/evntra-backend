@@ -2,7 +2,7 @@
 const express = require('express');
 const router = express.Router();
 //const { getDashboard } = require('../controllers/dashboardController');
-const authOptional = require('../../middleware/requireAuth');
+const authOptional = require('../../middleware/authOptional');
 
 const {
   getDashboard,
@@ -11,7 +11,7 @@ const {
   getRecentEvents
 } = require('../controllers/dashboardController');
 
-router.get('/', getDashboard);
+router.get('/', authOptional, getDashboard);
 router.get('/stats', authOptional, getDashboard);
 router.get('/categories',getCategories);
 router.get('/cities', getCities);

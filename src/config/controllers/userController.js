@@ -1,4 +1,4 @@
-const { City, User, order } = require("../models");
+const { City, User, Order, Event } = require("../models");
 const cloudinary = require("../cloudinary");
 
 async function selectCity(req, res, next) {
@@ -8,9 +8,9 @@ async function selectCity(req, res, next) {
     if (!city_id)
       return res.status(400).json({ message: "city_id is required" });
 
-    // Check city exists & active
+    // Check city exists
     const city = await City.findOne({
-      where: { id: city_id, is_active: true },
+      where: { id: city_id },
     });
 
     if (!city) return res.status(404).json({ message: "City not found" });
@@ -299,7 +299,6 @@ async function updateUserProfile(req, res, next) {
     return res.status(500).json({
       success: false,
       message: "Profile update failed",
-      error: error.message,
     });
   }
 }
@@ -310,87 +309,78 @@ async function getUserProfileStats(req, res) {
   try {
     const userId = req.user.id;
 
-    //  Fetch all orders of user with event info
+    // Fetch all paid orders of the user with event info
     const orders = await Order.findAll({
-      where: { user_id: userId },
+      where: { customer_id: userId, status: "PAID" },
       include: [
         {
           model: Event,
           as: "event",
-          attributes: ["id", "title", "start_time"],
+          attributes: ["id", "title", "start_time", "end_time", "status"],
         },
       ],
       order: [["id", "DESC"]],
     });
 
-    //  Tickets (each order = ticket)
+    const now = new Date();
 
+    const isAttended = (o) => {
+      const event = o.event;
+      if (!event) return false;
+      if (String(event.status || "").toLowerCase() === "completed") return true;
+      return event.end_time ? new Date(event.end_time) < now : false;
+    };
+
+    const isUpcoming = (o) => {
+      const event = o.event;
+      if (!event) return false;
+      const status = String(event.status || "").toLowerCase();
+      if (status === "completed" || status === "cancelled") return false;
+      return event.end_time ? new Date(event.end_time) >= now : true;
+    };
+
+    // Tickets (each order = ticket)
     const tickets = orders.map((o) => ({
       ticketId: o.id,
       eventId: o.event_id,
       eventTitle: o.event?.title || "",
       price: Number(o.total_price),
       quantity: o.quantity,
-      status: o.attendance_status,
+      status: isAttended(o) ? "attended" : "booked",
     }));
 
-    //  Total tickets purchased
-
     const ticketsPurchased = orders.reduce(
-      (sum, o) => sum + (o.quantity || 0),
+      (sum, o) => sum + (Number(o.quantity) || 0),
       0,
     );
-
-    //  Total spent
 
     const totalSpent = orders.reduce(
       (sum, o) => sum + Number(o.total_price || 0),
       0,
     );
 
-    const normalizeStatus = (status) => (status || "").toLowerCase().trim();
-
-    //  BOOKED EVENTS (group by event)
-
-    const bookedOrders = orders.filter(
-      (o) => normalizeStatus(o.attendance_status) === "booked",
-    );
-
+    // BOOKED EVENTS (group by event)
     const bookedEventsMap = new Map();
-
-    bookedOrders.forEach((o) => {
-      if (!o.event) return; // 🔥 skip broken relation
-
+    orders.filter(isUpcoming).forEach((o) => {
+      if (!o.event) return;
       if (!bookedEventsMap.has(o.event_id)) {
         bookedEventsMap.set(o.event_id, {
           id: o.event.id,
           title: o.event.title,
           date: o.event.start_time,
           status: "Upcoming",
-          ticketCount: o.quantity,
+          ticketCount: Number(o.quantity) || 0,
         });
       } else {
-        bookedEventsMap.get(o.event_id).ticketCount += o.quantity;
+        bookedEventsMap.get(o.event_id).ticketCount += Number(o.quantity) || 0;
       }
     });
-
-    orders.forEach((o) => {
-      console.log(o.id, o.attendance_status, o.event?.title);
-    });
-
     const bookedEvents = Array.from(bookedEventsMap.values());
 
     // ATTENDED EVENTS (group by event)
-
-    const attendedOrders = orders.filter(
-      (o) => normalizeStatus(o.attendance_status) === "attended",
-    );
-
     const attendedEventsMap = new Map();
-
-    attendedOrders.forEach((o) => {
+    orders.filter(isAttended).forEach((o) => {
       if (!o.event) return;
-
       if (!attendedEventsMap.has(o.event_id)) {
         attendedEventsMap.set(o.event_id, {
           id: o.event.id,
@@ -399,10 +389,7 @@ async function getUserProfileStats(req, res) {
         });
       }
     });
-
     const attendedEvents = Array.from(attendedEventsMap.values());
-
-    // FINAL RESPONSE
 
     return res.json({
       success: true,
@@ -421,7 +408,6 @@ async function getUserProfileStats(req, res) {
     return res.status(500).json({
       success: false,
       message: "Failed to fetch user profile stats",
-      error: error.message,
     });
   }
 }

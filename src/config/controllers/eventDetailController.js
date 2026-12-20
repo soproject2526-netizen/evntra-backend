@@ -165,7 +165,7 @@ async function getEventDetail(req, res, next) {
       },
       ui_flags: {
         can_chat_with_organizer: true,
-        can_call_organizer: !!event.organizer.phone,
+        can_call_organizer: !!event.organizer?.phone,
         can_join_event: true,
         show_buy_ticket_button: !event.is_free
       }

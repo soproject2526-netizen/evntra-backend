@@ -154,14 +154,15 @@ async function getPendingReviews(req, res) {
     const pending = await sequelize.query(
       `
       SELECT e.id, e.title
-      FROM bookings b
-      JOIN events e ON b.event_id = e.id
-      LEFT JOIN reviews r 
-        ON r.event_id = e.id AND r.user_id = b.user_id
-      WHERE b.user_id = :user_id
-      AND b.status = 'attended'
+      FROM orders o
+      JOIN events e ON o.event_id = e.id
+      LEFT JOIN reviews r
+        ON r.event_id = e.id AND r.user_id = o.customer_id
+      WHERE o.customer_id = :user_id
+      AND o.status = 'PAID'
       AND e.status = 'completed'
       AND r.id IS NULL
+      GROUP BY e.id, e.title
       `,
       {
         replacements: { user_id },

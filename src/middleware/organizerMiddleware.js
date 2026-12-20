@@ -1,24 +1,26 @@
 const { sequelize, Sequelize } = require("../models");
 
 module.exports = async (req, res, next) => {
-  console.log("USER ID:", req.user.id);
+  try {
+    const organizer = await sequelize.query(
+      `SELECT id, user_id FROM organizers WHERE user_id = :uid LIMIT 1`,
+      {
+        replacements: { uid: req.user?.id },
+        type: Sequelize.QueryTypes.SELECT,
+      },
+    );
 
-  const organizer = await sequelize.query(
-    `SELECT * FROM organizers WHERE user_id = :uid`,
-    {
-      replacements: { uid: req.user.id },
-      type: Sequelize.QueryTypes.SELECT,
-    },
-  );
+    const row = Array.isArray(organizer) ? organizer[0] : organizer;
 
-  console.log("ORG RESULT:", organizer);
+    if (!row) {
+      return res.status(403).json({
+        message: "Organizer access required",
+      });
+    }
 
-  if (!organizer.length) {
-    return res.status(403).json({
-      message: "Organizer access required",
-    });
+    req.organizer = row;
+    next();
+  } catch (error) {
+    return res.status(500).json({ message: "Unable to verify organizer access" });
   }
-
-  req.organizer = organizer[0];
-  next();
 };

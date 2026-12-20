@@ -1,4 +1,5 @@
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const router = express.Router();
 const {
   signup,
@@ -10,13 +11,28 @@ const {
 } = require('../controllers/authController');
 const upload = require('../../middleware/upload');
 
-router.post('/signup', upload.single('profile_image'), signup);
-router.post('/signin', signin);
-router.post("/google-login", googleLogin);
-router.post('/forgot-password',sendResetCode);
-router.post("/verify-reset-code", verifyResetCode);
-router.post('/reset-password', resetPassword);
+function limiter(windowMs, max, message) {
+  return rateLimit({
+    windowMs,
+    max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    handler: (req, res) =>
+      res.status(429).json({ success: false, message }),
+  });
+}
 
+const loginLimiter = limiter(15 * 60 * 1000, 15, 'Too many login attempts. Try again later.');
+const signupLimiter = limiter(60 * 60 * 1000, 20, 'Too many signup attempts. Try again later.');
+const resetLimiter = limiter(15 * 60 * 1000, 8, 'Too many reset requests. Try again later.');
+const verifyLimiter = limiter(15 * 60 * 1000, 15, 'Too many verification attempts. Try again later.');
+const googleLimiter = limiter(15 * 60 * 1000, 20, 'Too many login attempts. Try again later.');
 
+router.post('/signup', signupLimiter, upload.single('profile_image'), signup);
+router.post('/signin', loginLimiter, signin);
+router.post('/google-login', googleLimiter, googleLogin);
+router.post('/forgot-password', resetLimiter, sendResetCode);
+router.post('/verify-reset-code', verifyLimiter, verifyResetCode);
+router.post('/reset-password', resetLimiter, resetPassword);
 
 module.exports = router;
