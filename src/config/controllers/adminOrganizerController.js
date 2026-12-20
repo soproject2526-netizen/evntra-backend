@@ -30,19 +30,43 @@ exports.getOrganizers = async (req, res) => {
       });
     }
 
-    const where = {
-      role: "organizer",
-    };
+    // Include KYC applicants who are still normal users so admins can review
+    // pending applications before promotion.
+    const kycApplicants = await OrganizerKYC.findAll({
+      attributes: ["organizer_id"],
+      raw: true,
+    });
+    const kycApplicantIds = kycApplicants
+      .map((row) => Number(row.organizer_id))
+      .filter((id) => Number.isSafeInteger(id) && id > 0);
+
+    const conditions = [
+      kycApplicantIds.length
+        ? {
+            [Op.or]: [
+              { role: "organizer" },
+              { id: { [Op.in]: kycApplicantIds } },
+            ],
+          }
+        : { role: "organizer" },
+    ];
 
     if (search) {
       const escapedSearch = search.replace(/[\\%_]/g, "\\$&");
-      where[Op.or] = [
-        { full_name: { [Op.like]: `%${escapedSearch}%` } },
-        { first_name: { [Op.like]: `%${escapedSearch}%` } },
-        { last_name: { [Op.like]: `%${escapedSearch}%` } },
-        { email: { [Op.like]: `%${escapedSearch}%` } },
-      ];
+      conditions.push({
+        [Op.or]: [
+          { full_name: { [Op.like]: `%${escapedSearch}%` } },
+          { first_name: { [Op.like]: `%${escapedSearch}%` } },
+          { last_name: { [Op.like]: `%${escapedSearch}%` } },
+          { email: { [Op.like]: `%${escapedSearch}%` } },
+        ],
+      });
     }
+
+    const where =
+      conditions.length > 1
+        ? { [Op.and]: conditions }
+        : conditions[0];
 
     const result = await User.findAndCountAll({
       where,
@@ -149,7 +173,6 @@ exports.getOrganizerDetails = async (req, res) => {
     const organizer = await User.findOne({
       where: {
         id: organizerId,
-        role: "organizer",
       },
       attributes: [
         "id",
@@ -171,6 +194,10 @@ exports.getOrganizerDetails = async (req, res) => {
             "rejection_reason",
             "verified_by",
             "verified_at",
+            "business_name",
+            "organizer_type",
+            "verification_method",
+            "terms_accepted_at",
             "createdAt",
             "updatedAt",
           ],
@@ -187,6 +214,13 @@ exports.getOrganizerDetails = async (req, res) => {
     }
 
     const data = organizer.toJSON();
+
+    if (data.role !== "organizer" && !data.kyc) {
+      return res.status(404).json({
+        success: false,
+        message: "Organizer not found.",
+      });
+    }
 
     auditLog({
       actorId: req.user?.id ?? null,
@@ -219,6 +253,11 @@ exports.getOrganizerDetails = async (req, res) => {
               rejection_reason: data.kyc.rejection_reason,
               verified_by: data.kyc.verified_by,
               verified_at: data.kyc.verified_at,
+              business_name: data.kyc.business_name,
+              organizer_type: data.kyc.organizer_type,
+              verification_method:
+                data.kyc.verification_method || "application",
+              terms_accepted_at: data.kyc.terms_accepted_at,
               submitted_at: data.kyc.createdAt,
               updated_at: data.kyc.updatedAt,
             }
@@ -228,6 +267,10 @@ exports.getOrganizerDetails = async (req, res) => {
               rejection_reason: null,
               verified_by: null,
               verified_at: null,
+              business_name: null,
+              organizer_type: null,
+              verification_method: "application",
+              terms_accepted_at: null,
               submitted_at: null,
               updated_at: null,
             },

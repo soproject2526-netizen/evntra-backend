@@ -205,6 +205,10 @@ async function ensureSchema() {
     ["organizer_kyc", "aadhar_format", "VARCHAR(20) NULL"],
     ["organizer_kyc", "pan_format", "VARCHAR(20) NULL"],
     ["organizer_kyc", "verification_video_format", "VARCHAR(20) NULL"],
+    ["organizer_kyc", "verification_method", "VARCHAR(30) NOT NULL DEFAULT 'application'"],
+    ["organizer_kyc", "business_name", "VARCHAR(150) NULL"],
+    ["organizer_kyc", "organizer_type", "VARCHAR(30) NULL"],
+    ["organizer_kyc", "terms_accepted_at", "DATETIME NULL"],
   ];
 
   for (const [table, column, definition] of kycColumns) {
@@ -214,6 +218,26 @@ async function ensureSchema() {
       failures.push(`${table}.${column}`);
       console.error(
         `Schema check failed for ${table}.${column}:`,
+        error.message,
+      );
+    }
+  }
+
+  // New applications do not collect documents. Make legacy document columns
+  // nullable so approved applications can be stored without sensitive files.
+  for (const column of [
+    "aadhar_document",
+    "pan_document",
+    "verification_video",
+  ]) {
+    try {
+      await sequelize.query(
+        `ALTER TABLE \`organizer_kyc\` MODIFY COLUMN \`${column}\` VARCHAR(255) NULL`,
+      );
+    } catch (error) {
+      failures.push(`organizer_kyc.${column}.nullable`);
+      console.error(
+        `Schema check failed for organizer_kyc.${column}.nullable:`,
         error.message,
       );
     }

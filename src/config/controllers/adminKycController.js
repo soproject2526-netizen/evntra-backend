@@ -74,15 +74,15 @@ exports.getKycDocuments = async (req, res) => {
       });
     }
 
-    const organizer = await User.findOne({
+    // Any authenticated non-admin user may have a pending KYC application.
+    const applicant = await User.findOne({
       where: {
         id: organizerId,
-        role: "organizer",
       },
-      attributes: ["id"],
+      attributes: ["id", "role"],
     });
 
-    if (!organizer) {
+    if (!applicant || !["user", "organizer"].includes(applicant.role)) {
       return res.status(404).json({
         success: false,
         message: "Organizer not found.",
@@ -93,60 +93,20 @@ exports.getKycDocuments = async (req, res) => {
       where: {
         organizer_id: organizerId,
       },
-      attributes: [
-        "id",
-        "organizer_id",
-        "aadhar_document",
-        "aadhar_format",
-        "pan_document",
-        "pan_format",
-        "verification_video",
-        "verification_video_format",
-        "status",
-      ],
+      attributes: ["id", "status", "organizer_id"],
     });
 
     if (!kyc) {
       return res.status(404).json({
         success: false,
-        message: "KYC submission not found.",
+        message: "Organizer application not found.",
       });
     }
-
-    if (
-      !kyc.aadhar_format ||
-      !kyc.pan_format ||
-      !kyc.verification_video_format
-    ) {
-      return res.status(409).json({
-        success: false,
-        message:
-          "KYC document format information is incomplete. The organizer must resubmit the documents.",
-      });
-    }
-
-    const aadhar = generateDocumentUrl(
-      kyc.aadhar_document,
-      kyc.aadhar_format,
-      "image"
-    );
-
-    const pan = generateDocumentUrl(
-      kyc.pan_document,
-      kyc.pan_format,
-      "image"
-    );
-
-    const video = generateDocumentUrl(
-      kyc.verification_video,
-      kyc.verification_video_format,
-      "video"
-    );
 
     auditLog({
       actorId: req.user?.id ?? null,
       actorRole: "admin",
-      action: "KYC_DOCUMENTS_VIEWED",
+      action: "ORGANIZER_APPLICATION_VIEWED",
       targetType: "ORGANIZER",
       targetId: organizerId,
       outcome: "success",
@@ -154,28 +114,25 @@ exports.getKycDocuments = async (req, res) => {
       details: { kyc_id: kyc.id },
     });
 
+    // The current flow collects no sensitive documents. Keep this endpoint
+    // safe for older admin builds by returning an empty document map.
     return res.status(200).json({
       success: true,
-      message: "Temporary KYC document links generated successfully.",
+      message: "No sensitive KYC documents are collected in this flow.",
       data: {
         organizer_id: organizerId,
         kyc_id: kyc.id,
         status: kyc.status,
-        documents: {
-          aadhar: aadhar.url,
-          pan: pan.url,
-          verification_video: video.url,
-        },
-        expires_at: aadhar.expires_at,
-        validity_seconds: DOCUMENT_LINK_VALIDITY_SECONDS,
+        verification_method: "application",
+        documents: {},
       },
     });
   } catch (error) {
-    console.error("Admin KYC Document Access Error:", error?.name || "Error");
+    console.error("Admin KYC Application Access Error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
-      message: "Unable to generate KYC document links.",
+      message: "Unable to load organizer application.",
     });
   }
 };
@@ -209,9 +166,8 @@ exports.approveKyc = async (req, res) => {
     const organizer = await User.findOne({
       where: {
         id: organizerId,
-        role: "organizer",
       },
-      attributes: ["id"],
+      attributes: ["id", "role"],
       transaction,
       lock: transaction.LOCK.UPDATE,
     });
@@ -262,6 +218,12 @@ exports.approveKyc = async (req, res) => {
       { transaction }
     );
 
+    // Promotion to organizer happens only here, after admin approval.
+    const promoted = organizer.role !== "organizer";
+    if (promoted) {
+      await organizer.update({ role: "organizer" }, { transaction });
+    }
+
     await transaction.commit();
 
     auditLog({
@@ -272,25 +234,26 @@ exports.approveKyc = async (req, res) => {
       targetId: organizerId,
       outcome: "success",
       requestId: req.headers["x-request-id"],
-      details: { kyc_id: kyc.id },
+      details: { kyc_id: kyc.id, promoted_to_organizer: promoted },
     });
 
     await notificationService.notifySafely({
       userId: organizerId,
       type: notificationService.NOTIFICATION_TYPES.KYC_APPROVED,
-      title: "KYC Approved",
+      title: "Application Approved",
       message:
-        "Your KYC verification has been approved. You can now create and publish events.",
+        "Your organizer application has been approved. You can now create and publish events.",
       referenceType: "KYC",
       referenceId: kyc.id,
     });
 
     return res.status(200).json({
       success: true,
-      message: "Organizer KYC approved successfully.",
+      message: "Organizer application approved successfully.",
       data: {
         organizer_id: organizerId,
         status: "approved",
+        role: "organizer",
         verified_by: req.user.id,
         verified_at: kyc.verified_at,
       },
@@ -356,9 +319,8 @@ exports.rejectKyc = async (req, res) => {
     const organizer = await User.findOne({
       where: {
         id: organizerId,
-        role: "organizer",
       },
-      attributes: ["id"],
+      attributes: ["id", "role"],
       transaction,
       lock: transaction.LOCK.UPDATE,
     });
@@ -425,15 +387,15 @@ exports.rejectKyc = async (req, res) => {
     await notificationService.notifySafely({
       userId: organizerId,
       type: notificationService.NOTIFICATION_TYPES.KYC_REJECTED,
-      title: "KYC Needs Attention",
-      message: `Your KYC verification was rejected. Reason: ${rejectionReason}. Please update and resubmit your documents.`,
+      title: "Application Needs Attention",
+      message: `Your organizer application was rejected. Reason: ${rejectionReason}. Please update and resubmit your application.`,
       referenceType: "KYC",
       referenceId: kyc.id,
     });
 
     return res.status(200).json({
       success: true,
-      message: "Organizer KYC rejected successfully.",
+      message: "Organizer application rejected successfully.",
       data: {
         organizer_id: organizerId,
         status: "rejected",

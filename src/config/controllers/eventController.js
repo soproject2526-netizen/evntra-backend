@@ -205,9 +205,26 @@ async function createEvent(req, res) {
       });
     }
 
-    // Organizer KYC verification is tracked and reviewed by admins through the
-    // dedicated KYC endpoints. It must not block an organizer from creating
-    // events; the database role check above is the authoritative gate.
+    // Organizer access requires an admin-approved application (no ID uploads).
+    // This also blocks legacy accounts flipped by the old one-tap "+" flow.
+    const kyc = await OrganizerKYC.findOne({
+      where: { organizer_id: user.id },
+      attributes: ["status"],
+      transaction,
+    });
+
+    if (!kyc || kyc.status !== "approved") {
+      if (!transaction.finished) {
+        await transaction.rollback();
+      }
+
+      return res.status(403).json({
+        success: false,
+        message:
+          "Organizer application must be approved before creating events. Apply from Profile > Become an Organizer.",
+        requiresApproval: true,
+      });
+    }
 
     // --------------------------------------------------
     // CREATE EVENT
@@ -462,51 +479,16 @@ async function createEvent(req, res) {
   }
 }
 
-//Became organizer
+// Organizer onboarding is an application + admin KYC approval flow, never an
+// instant role switch. Kept as an explicit endpoint so older app builds get a
+// clear response instead of silently changing their database role.
 async function becomeOrganizer(req, res) {
-  try {
-    const user = await User.findByPk(req.user.id);
-
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: "User not found"
-      });
-    }
-
-    if (user.role === "admin") {
-      return res.status(403).json({
-        success: false,
-        message: "Admin accounts cannot change role here"
-      });
-    }
-
-    if (user.role !== "organizer") {
-      await user.update({ role: "organizer" });
-      await user.reload();
-    }
-
-    return res.json({
-      success: true,
-      message: "You are now an organizer",
-      user: {
-        id: user.id,
-        full_name: user.full_name,
-        email: user.email,
-        city_id: user.city_id,
-        profile_image: user.profile_image,
-        role: user.role,
-      },
-    });
-
-  } catch (error) {
-    console.error("Become organizer error:", error?.name || "Error");
-
-    return res.status(500).json({
-      success: false,
-      message: "Failed to become organizer"
-    });
-  }
+  return res.status(403).json({
+    success: false,
+    requiresKyc: true,
+    message:
+      "Organizer access requires an approved organizer application. Apply from Profile > Become an Organizer.",
+  });
 }
 // 🟢 UPLOAD EVENT MEDIA
 // 🟢 UPLOAD SINGLE EVENT MEDIA TO CLOUDINARY

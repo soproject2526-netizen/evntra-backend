@@ -1,179 +1,62 @@
-
 const { OrganizerKYC, sequelize } = require("../models");
-const cloudinary = require("../cloudinary");
-const path = require("path");
-const { Readable } = require("stream");
-const { randomUUID } = require("crypto");
 const auditLog = require("../../utils/auditLog");
 
-const KYC_FOLDER = "envenza/kyc";
+const ALLOWED_ORGANIZER_TYPES = [
+  "individual",
+  "business",
+  "community",
+  "education",
+  "nonprofit",
+  "other",
+];
 
-const FILE_CONFIG = {
-  aadhar: {
-    resourceType: "image",
-    formatField: "aadhar_format",
-    documentField: "aadhar_document",
-  },
-  pan: {
-    resourceType: "image",
-    formatField: "pan_format",
-    documentField: "pan_document",
-  },
-  video: {
-    resourceType: "video",
-    formatField: "verification_video_format",
-    documentField: "verification_video",
-  },
-};
-
-// Verify actual file content instead of trusting only the extension/MIME type.
-function validateFileSignature(file) {
-  const buffer = file.buffer;
-
-  if (!Buffer.isBuffer(buffer) || buffer.length < 12) {
-    throw new Error("Invalid or empty uploaded file.");
-  }
-
-  const mime = file.mimetype;
-
-  if (mime === "application/pdf") {
-    if (buffer.subarray(0, 5).toString() !== "%PDF-") {
-      throw new Error("Invalid PDF file content.");
-    }
-    return;
-  }
-
-  if (mime === "image/jpeg") {
-    if (
-      buffer[0] !== 0xff ||
-      buffer[1] !== 0xd8 ||
-      buffer[2] !== 0xff
-    ) {
-      throw new Error("Invalid JPEG file content.");
-    }
-    return;
-  }
-
-  if (mime === "image/png") {
-    const pngSignature = Buffer.from([
-      0x89, 0x50, 0x4e, 0x47,
-      0x0d, 0x0a, 0x1a, 0x0a,
-    ]);
-
-    if (!buffer.subarray(0, 8).equals(pngSignature)) {
-      throw new Error("Invalid PNG file content.");
-    }
-    return;
-  }
-
-  if (mime === "image/webp") {
-    if (
-      buffer.subarray(0, 4).toString() !== "RIFF" ||
-      buffer.subarray(8, 12).toString() !== "WEBP"
-    ) {
-      throw new Error("Invalid WebP file content.");
-    }
-    return;
-  }
-
-  if (
-    mime === "video/mp4" ||
-    mime === "video/quicktime"
-  ) {
-    if (buffer.subarray(4, 8).toString() !== "ftyp") {
-      throw new Error("Invalid MP4/MOV file content.");
-    }
-    return;
-  }
-
-  if (mime === "video/x-matroska") {
-    const mkvSignature = Buffer.from([
-      0x1a, 0x45, 0xdf, 0xa3,
-    ]);
-
-    if (!buffer.subarray(0, 4).equals(mkvSignature)) {
-      throw new Error("Invalid MKV file content.");
-    }
-    return;
-  }
-
-  throw new Error("Unsupported KYC file type.");
+function cleanText(value, maxLength) {
+  return typeof value === "string" ? value.trim().slice(0, maxLength) : "";
 }
 
-function uploadAuthenticatedFile(file, organizerId, fieldName) {
-  const config = FILE_CONFIG[fieldName];
-
-  const extension = path
-    .extname(file.originalname || "")
-    .toLowerCase()
-    .replace(".", "");
-
-  const folder = `${KYC_FOLDER}/organizer_${organizerId}`;
-  const publicId = `${fieldName}-${randomUUID()}`;
-
-  return new Promise((resolve, reject) => {
-    const uploadStream = cloudinary.uploader.upload_stream(
-      {
-        folder,
-        public_id: publicId,
-        resource_type: config.resourceType,
-        type: "authenticated",
-        overwrite: false,
-        unique_filename: false,
-        use_filename: false,
-        timeout: 120000,
-      },
-      (error, result) => {
-        if (error) {
-          return reject(error);
-        }
-
-        if (!result || !result.public_id) {
-          return reject(
-            new Error("Cloudinary did not return a valid asset ID.")
-          );
-        }
-
-        resolve({
-          public_id: result.public_id,
-          format: result.format || extension,
-          resource_type: config.resourceType,
-        });
-      }
-    );
-
-    Readable.from([file.buffer]).pipe(uploadStream);
-  });
+function wasAccepted(value) {
+  return (
+    value === true ||
+    value === 1 ||
+    value === "1" ||
+    String(value).toLowerCase() === "true"
+  );
 }
 
-async function deleteCloudinaryAsset(asset) {
-  if (!asset || !asset.public_id) return;
-
-  // Only delete assets belonging to this KYC folder.
-  if (!asset.public_id.startsWith(`${KYC_FOLDER}/`)) {
-    return;
+function publicStatusData(kyc) {
+  if (!kyc) {
+    return {
+      status: "not_submitted",
+      rejection_reason: null,
+      verified_at: null,
+      submitted_at: null,
+      updated_at: null,
+      business_name: null,
+      organizer_type: null,
+      verification_method: "application",
+      terms_accepted_at: null,
+    };
   }
 
-  try {
-    await cloudinary.uploader.destroy(asset.public_id, {
-      resource_type: asset.resource_type,
-      type: "authenticated",
-      invalidate: true,
-    });
-  } catch (error) {
-    // Cleanup failure must not undo a successful KYC database update.
-    console.error("KYC Cloudinary cleanup failed:", error?.name || "Error");
-  }
-}
-
-function getUploadedFiles(req) {
   return {
-    aadhar: req.files?.aadhar?.[0],
-    pan: req.files?.pan?.[0],
-    video: req.files?.video?.[0],
+    status: kyc.status,
+    rejection_reason: kyc.rejection_reason,
+    verified_at: kyc.verified_at,
+    submitted_at: kyc.createdAt,
+    updated_at: kyc.updatedAt,
+    business_name: kyc.business_name,
+    organizer_type: kyc.organizer_type,
+    verification_method: kyc.verification_method || "application",
+    terms_accepted_at: kyc.terms_accepted_at,
   };
 }
 
+/*
+ * POST /api/organizer/kyc
+ *
+ * Lightweight organizer application. Collects no government ID documents or
+ * verification video. The account stays `user` until an admin approves.
+ */
 exports.submitKYC = async (req, res) => {
   const organizerId = req.user?.id;
 
@@ -184,231 +67,138 @@ exports.submitKYC = async (req, res) => {
     });
   }
 
-  if (req.user.role !== "organizer") {
+  if (!["user", "organizer"].includes(req.user.role)) {
     return res.status(403).json({
       success: false,
-      message: "Only registered organizers can submit KYC.",
+      message: "Only user accounts can apply to become an organizer.",
     });
   }
 
-  const files = getUploadedFiles(req);
+  const businessName = cleanText(req.body?.business_name, 150);
+  const organizerType = cleanText(req.body?.organizer_type, 30).toLowerCase();
+  const acceptTerms = wasAccepted(req.body?.accept_terms);
 
-  if (!files.aadhar || !files.pan || !files.video) {
+  if (businessName.length < 2) {
     return res.status(400).json({
       success: false,
-      message: "Aadhaar, PAN and verification video are all required.",
+      message: "Organizer or business name must be between 2 and 150 characters.",
     });
   }
 
-  const uploadedAssets = [];
+  if (!ALLOWED_ORGANIZER_TYPES.includes(organizerType)) {
+    return res.status(400).json({
+      success: false,
+      message: "Please select a valid organizer type.",
+    });
+  }
+
+  if (!acceptTerms) {
+    return res.status(400).json({
+      success: false,
+      message: "You must accept the organizer terms to apply.",
+    });
+  }
+
+  let transaction;
 
   try {
-    // Do not allow replacing an in-review or approved KYC submission.
-    // Re-submission is only allowed after a rejection.
-    const existingSubmission = await OrganizerKYC.findOne({
+    transaction = await sequelize.transaction();
+
+    const existing = await OrganizerKYC.findOne({
       where: { organizer_id: organizerId },
-      attributes: ["id", "status"],
+      transaction,
+      lock: transaction.LOCK.UPDATE,
     });
 
-    if (existingSubmission && existingSubmission.status === "pending") {
-      return res.status(409).json({
-        success: false,
-        message: "Your KYC documents are already under review.",
-      });
-    }
-
-    if (existingSubmission && existingSubmission.status === "approved") {
-      return res.status(409).json({
-        success: false,
-        message: "Your KYC is already approved.",
-      });
-    }
-
-    // Validate all three files before uploading any of them.
-    for (const fieldName of ["aadhar", "pan", "video"]) {
-      validateFileSignature(files[fieldName]);
-    }
-
-    // Upload all three files as private authenticated Cloudinary assets.
-    const aadharAsset = await uploadAuthenticatedFile(
-      files.aadhar,
-      organizerId,
-      "aadhar"
-    );
-    uploadedAssets.push(aadharAsset);
-
-    const panAsset = await uploadAuthenticatedFile(
-      files.pan,
-      organizerId,
-      "pan"
-    );
-    uploadedAssets.push(panAsset);
-
-    const videoAsset = await uploadAuthenticatedFile(
-      files.video,
-      organizerId,
-      "video"
-    );
-    uploadedAssets.push(videoAsset);
-
-    const transaction = await sequelize.transaction();
-
-    let oldAssets = [];
-
-    try {
-      const existingKYC = await OrganizerKYC.findOne({
-        where: { organizer_id: organizerId },
-        transaction,
-        lock: transaction.LOCK.UPDATE,
-      });
-
-      if (existingKYC && existingKYC.status === "approved") {
-        throw new Error("KYC_ALREADY_APPROVED");
-      }
-
-      if (existingKYC && existingKYC.status === "pending") {
-        throw new Error("KYC_ALREADY_PENDING");
-      }
-
-      if (existingKYC) {
-        oldAssets = [
-          {
-            public_id: existingKYC.aadhar_document,
-            resource_type: "image",
-          },
-          {
-            public_id: existingKYC.pan_document,
-            resource_type: "image",
-          },
-          {
-            public_id: existingKYC.verification_video,
-            resource_type: "video",
-          },
-        ];
-
-        await existingKYC.update(
-          {
-            aadhar_document: aadharAsset.public_id,
-            aadhar_format: aadharAsset.format,
-
-            pan_document: panAsset.public_id,
-            pan_format: panAsset.format,
-
-            verification_video: videoAsset.public_id,
-            verification_video_format: videoAsset.format,
-
-            // Every new submission requires a fresh admin decision.
-            status: "pending",
-            rejection_reason: null,
-            verified_by: null,
-            verified_at: null,
-          },
-          { transaction }
-        );
-      } else {
-        await OrganizerKYC.create(
-          {
-            organizer_id: organizerId,
-
-            aadhar_document: aadharAsset.public_id,
-            aadhar_format: aadharAsset.format,
-
-            pan_document: panAsset.public_id,
-            pan_format: panAsset.format,
-
-            verification_video: videoAsset.public_id,
-            verification_video_format: videoAsset.format,
-
-            status: "pending",
-            rejection_reason: null,
-            verified_by: null,
-            verified_at: null,
-          },
-          { transaction }
-        );
-      }
-
-      await transaction.commit();
-    } catch (databaseError) {
+    if (existing && existing.status === "pending") {
       await transaction.rollback();
-      throw databaseError;
+      return res.status(409).json({
+        success: false,
+        message: "Your organizer application is already under review.",
+      });
     }
 
-    // Delete replaced KYC assets only after the new DB record is committed.
-    for (const oldAsset of oldAssets) {
-      await deleteCloudinaryAsset(oldAsset);
+    if (existing && existing.status === "approved") {
+      await transaction.rollback();
+      return res.status(409).json({
+        success: false,
+        message: "Your organizer application is already approved.",
+      });
     }
+
+    const applicationData = {
+      business_name: businessName,
+      organizer_type: organizerType,
+      verification_method: "application",
+      terms_accepted_at: new Date(),
+      status: "pending",
+      rejection_reason: null,
+      verified_by: null,
+      verified_at: null,
+      // Never collect or retain ID documents in the lightweight flow.
+      aadhar_document: null,
+      aadhar_format: null,
+      pan_document: null,
+      pan_format: null,
+      verification_video: null,
+      verification_video_format: null,
+    };
+
+    if (existing) {
+      await existing.update(applicationData, { transaction });
+    } else {
+      await OrganizerKYC.create(
+        { organizer_id: organizerId, ...applicationData },
+        { transaction }
+      );
+    }
+
+    await transaction.commit();
 
     auditLog({
       actorId: organizerId,
-      actorRole: "organizer",
-      action: "KYC_SUBMITTED",
+      actorRole: req.user.role,
+      action: "ORGANIZER_APPLICATION_SUBMITTED",
       targetType: "ORGANIZER",
       targetId: organizerId,
       outcome: "success",
       requestId: req.headers["x-request-id"],
+      details: { organizer_type: organizerType, business_name_provided: true },
     });
 
     return res.status(200).json({
       success: true,
-      message: "KYC documents submitted successfully.",
+      message: "Application submitted. An admin will review it shortly.",
       data: {
         status: "pending",
-        message: "Your documents are awaiting admin verification.",
+        message: "Your application is awaiting admin approval.",
       },
     });
   } catch (error) {
-    // Remove newly uploaded files if the submission fails.
-    for (const asset of uploadedAssets) {
-      await deleteCloudinaryAsset(asset);
+    if (transaction && !transaction.finished) {
+      await transaction.rollback();
     }
 
-    if (error?.message === "KYC_ALREADY_APPROVED") {
+    if (error?.name === "SequelizeUniqueConstraintError") {
       return res.status(409).json({
         success: false,
-        message: "Your KYC is already approved.",
+        message: "Your organizer application is already under review.",
       });
     }
 
-    if (error?.message === "KYC_ALREADY_PENDING") {
-      return res.status(409).json({
-        success: false,
-        message: "Your KYC documents are already under review.",
-      });
-    }
-
-    console.error("Organizer KYC submission error:", error?.name || "Error");
-
-    const validationMessages = [
-      "Invalid or empty uploaded file.",
-      "Invalid PDF file content.",
-      "Invalid JPEG file content.",
-      "Invalid PNG file content.",
-      "Invalid WebP file content.",
-      "Invalid MP4/MOV file content.",
-      "Invalid MKV file content.",
-      "Unsupported KYC file type.",
-    ];
-
-    if (validationMessages.includes(error.message)) {
-      return res.status(400).json({
-        success: false,
-        message: error.message,
-      });
-    }
+    console.error("Organizer application error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
-      message: "KYC submission failed. Please try again.",
+      message: "Unable to submit organizer application. Please try again.",
     });
   }
 };
 
-
 /*
  * GET /api/organizer/kyc/status
  *
- * Returns the KYC status of the currently authenticated organizer.
+ * Returns the organizer application status for the authenticated user.
  */
 exports.getKYCStatus = async (req, res) => {
   try {
@@ -419,58 +209,41 @@ exports.getKYCStatus = async (req, res) => {
       });
     }
 
-    if (req.user.role !== "organizer") {
+    if (!["user", "organizer"].includes(req.user.role)) {
       return res.status(403).json({
         success: false,
-        message: "Only organizers can access KYC status.",
+        message: "Only user accounts can access organizer application status.",
       });
     }
 
     const kyc = await OrganizerKYC.findOne({
-      where: {
-        organizer_id: req.user.id,
-      },
+      where: { organizer_id: req.user.id },
       attributes: [
         "status",
         "rejection_reason",
         "verified_at",
+        "business_name",
+        "organizer_type",
+        "verification_method",
+        "terms_accepted_at",
         "createdAt",
         "updatedAt",
       ],
     });
 
-    // A valid organizer who has not submitted KYC yet.
-    if (!kyc) {
-      return res.status(200).json({
-        success: true,
-        message: "KYC has not been submitted yet.",
-        data: {
-          status: "not_submitted",
-          rejection_reason: null,
-          verified_at: null,
-          submitted_at: null,
-          updated_at: null,
-        },
-      });
-    }
-
     return res.status(200).json({
       success: true,
-      message: "Organizer KYC status fetched successfully.",
-      data: {
-        status: kyc.status,
-        rejection_reason: kyc.rejection_reason,
-        verified_at: kyc.verified_at,
-        submitted_at: kyc.createdAt,
-        updated_at: kyc.updatedAt,
-      },
+      message: kyc
+        ? "Organizer application status fetched successfully."
+        : "No organizer application submitted yet.",
+      data: publicStatusData(kyc),
     });
   } catch (error) {
-    console.error("Organizer KYC Status Error:", error?.name || "Error");
+    console.error("Organizer application status error:", error?.name || "Error");
 
     return res.status(500).json({
       success: false,
-      message: "Unable to fetch organizer KYC status.",
+      message: "Unable to fetch organizer application status.",
     });
   }
 };

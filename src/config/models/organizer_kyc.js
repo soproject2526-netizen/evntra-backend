@@ -16,10 +16,11 @@ module.exports = (sequelize, DataTypes) => {
         unique: true,
       },
 
-      // These fields store Cloudinary public_id values, NOT public URLs.
+      // Kept nullable for legacy rows; the current organizer application flow
+      // does not collect or store government ID documents or videos.
       aadhar_document: {
         type: DataTypes.STRING(255),
-        allowNull: false,
+        allowNull: true,
       },
 
       aadhar_format: {
@@ -29,7 +30,7 @@ module.exports = (sequelize, DataTypes) => {
 
       pan_document: {
         type: DataTypes.STRING(255),
-        allowNull: false,
+        allowNull: true,
       },
 
       pan_format: {
@@ -39,11 +40,32 @@ module.exports = (sequelize, DataTypes) => {
 
       verification_video: {
         type: DataTypes.STRING(255),
-        allowNull: false,
+        allowNull: true,
       },
 
       verification_video_format: {
         type: DataTypes.STRING(20),
+        allowNull: true,
+      },
+
+      verification_method: {
+        type: DataTypes.STRING(30),
+        allowNull: false,
+        defaultValue: "application",
+      },
+
+      business_name: {
+        type: DataTypes.STRING(150),
+        allowNull: true,
+      },
+
+      organizer_type: {
+        type: DataTypes.STRING(30),
+        allowNull: true,
+      },
+
+      terms_accepted_at: {
+        type: DataTypes.DATE,
         allowNull: true,
       },
 
