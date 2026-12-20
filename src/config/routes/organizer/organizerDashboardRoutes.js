@@ -23,6 +23,13 @@ router.get(
   organizerDashboardController.getOrganizerEvents
 );
 
+// Update pricing for an organizer's event
+router.patch(
+  "/events/:eventId/pricing",
+  rateLimits.interaction,
+  organizerDashboardController.updateEventPricing
+);
+
 // All organizer bookings
 router.get(
   "/bookings",

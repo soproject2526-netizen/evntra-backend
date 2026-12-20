@@ -315,6 +315,9 @@ exports.getOrganizerEvents = async (req, res) => {
 
         capacity: Number(event.capacity || 0),
         likes_count: Number(event.likes_count || 0),
+        price: Number(event.price || 0),
+        currency: event.currency || "INR",
+        is_free: Boolean(event.is_free),
       };
     });
 
@@ -890,6 +893,160 @@ exports.createWithdrawal = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to create withdrawal request",
+    });
+  }
+};
+
+// ============================================================
+// UPDATE EVENT PRICING
+// PATCH /api/organizer/dashboard/events/:eventId/pricing
+// ============================================================
+
+function parseEventId(value) {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function parseIsFree(value) {
+  return (
+    value === true ||
+    value === 1 ||
+    value === "1" ||
+    String(value).toLowerCase() === "true"
+  );
+}
+
+exports.updateEventPricing = async (req, res) => {
+  let transaction;
+
+  try {
+    const organizerId = req.user.id;
+    const eventId = parseEventId(req.params.eventId);
+
+    if (!eventId) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid event ID.",
+      });
+    }
+
+    const { price, is_free, currency } = req.body || {};
+
+    if (price === undefined && is_free === undefined) {
+      return res.status(400).json({
+        success: false,
+        message: "Provide price or is_free to update event pricing.",
+      });
+    }
+
+    const isFree = is_free !== undefined ? parseIsFree(is_free) : false;
+    const rawPrice = isFree ? 0 : Number(price);
+
+    if (
+      !Number.isFinite(rawPrice) ||
+      rawPrice < 0 ||
+      rawPrice > 10000000
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Price must be a valid amount between 0 and 10000000.",
+      });
+    }
+
+    const priceRounded = Math.round((rawPrice + Number.EPSILON) * 100) / 100;
+    const finalIsFree = isFree || priceRounded === 0;
+
+    let currencyClean;
+    if (currency !== undefined) {
+      currencyClean = String(currency).trim().toUpperCase();
+      if (!/^[A-Z]{3}$/.test(currencyClean)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid currency.",
+        });
+      }
+    }
+
+    transaction = await Event.sequelize.transaction();
+
+    const event = await Event.findOne({
+      where: {
+        id: eventId,
+        organizer_id: organizerId,
+      },
+      transaction,
+      lock: transaction.LOCK.UPDATE,
+    });
+
+    if (!event) {
+      await transaction.rollback();
+      transaction = null;
+      return res.status(404).json({
+        success: false,
+        message: "Event not found.",
+      });
+    }
+
+    const previous = {
+      price: Number(event.price || 0),
+      is_free: Boolean(event.is_free),
+      currency: event.currency || "INR",
+    };
+
+    const updates = {
+      price: finalIsFree ? 0 : priceRounded,
+      is_free: finalIsFree,
+    };
+    if (currencyClean !== undefined) {
+      updates.currency = currencyClean;
+    }
+
+    await event.update(updates, { transaction });
+    await transaction.commit();
+    transaction = null;
+
+    auditLog({
+      actorId: organizerId,
+      actorRole: "organizer",
+      action: "EVENT_PRICING_UPDATED",
+      targetType: "EVENT",
+      targetId: eventId,
+      outcome: "success",
+      requestId: req.headers["x-request-id"],
+      details: {
+        previous,
+        updated: {
+          price: Number(event.price || 0),
+          is_free: Boolean(event.is_free),
+          currency: event.currency || "INR",
+        },
+      },
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: "Event pricing updated successfully.",
+      data: {
+        id: event.id,
+        price: Number(event.price || 0),
+        currency: event.currency || "INR",
+        is_free: Boolean(event.is_free),
+      },
+    });
+  } catch (error) {
+    if (transaction) {
+      try {
+        await transaction.rollback();
+      } catch (rollbackError) {
+        console.error("Event pricing rollback error:", rollbackError?.name || "Error");
+      }
+    }
+
+    console.error("Update event pricing error:", error?.name || "Error");
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to update event pricing.",
     });
   }
 };
