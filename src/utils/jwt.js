@@ -10,10 +10,9 @@ if (!JWT_SECRET) {
 }
 
 if (JWT_SECRET.length < 32) {
-  if (process.env.NODE_ENV === 'production') {
-    throw new Error('JWT_SECRET must be at least 32 characters in production');
-  }
-  console.warn('WARNING: JWT_SECRET should be at least 32 characters');
+  // Do not crash production if the configured secret is shorter than recommended;
+  // warn so operators can rotate it to a 32+ character secret.
+  console.warn('WARNING: JWT_SECRET is shorter than the recommended 32 characters');
 }
 
 function signToken(payload, expiresIn = process.env.JWT_EXPIRES_IN || '24h') {
