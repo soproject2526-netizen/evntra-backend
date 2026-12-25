@@ -5,11 +5,21 @@ const { Readable } = require("stream");
 const fs = require('fs');
 const path = require('path');
 const jwt = require("jsonwebtoken");
+const { validateFileBuffer } = require("../../utils/fileMagicBytes");
 
 function uploadBufferToCloudinary(file) {
   return new Promise((resolve, reject) => {
     if (!file || !file.buffer) {
-      return reject(new Error("Invalid uploaded file"));
+      const err = new Error("Invalid uploaded file");
+      err.status = 400;
+      return reject(err);
+    }
+
+    const magicCheck = validateFileBuffer(file.buffer, file.mimetype);
+    if (!magicCheck.valid) {
+      const err = new Error(magicCheck.reason || "Invalid file content");
+      err.status = 400;
+      return reject(err);
     }
 
     const isVideo =

@@ -21,6 +21,10 @@ async function selectCity(req, res, next) {
     // req.user.city_id = city_id;
     // await req.user.save();
 
+    if (!req.user?.id) {
+      return res.status(401).json({ success: false, message: "Authentication required" });
+    }
+
     // Fetch logged-in user from DB (req.user is JWT payload)
     const user = await User.findByPk(req.user.id);
 
@@ -48,7 +52,10 @@ async function selectCity(req, res, next) {
 
 async function getUserProfile(req, res, next) {
   try {
-    const userId = req.user.id;
+    const userId = req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ success: false, message: "Authentication required" });
+    }
 
     const user = await User.findByPk(userId, {
       attributes: [
@@ -139,6 +146,9 @@ async function updateUserProfile(req, res, next) {
         return res.status(400).json({ success: false, message: "Invalid email" });
       }
       const cleanEmail = email.trim().toLowerCase();
+      if (!cleanEmail) {
+        return res.status(400).json({ success: false, message: "Invalid email" });
+      }
       if (cleanEmail.length > 0) {
         if (
           cleanEmail.length > 150 ||

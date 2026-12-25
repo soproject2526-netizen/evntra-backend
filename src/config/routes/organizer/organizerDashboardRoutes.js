@@ -5,6 +5,7 @@ const organizerDashboardController = require("../../controllers/organizerDashboa
 const requireAuth = require("../../../middleware/requireAuth");
 const organizerOnly = require("../../../middleware/organizerOnly");
 const rateLimits = require("../../../middleware/rateLimits");
+const { idempotency } = require("../../../middleware/idempotency");
 
 // All Organizer Dashboard routes require authentication
 // and the current database role must be organizer.
@@ -64,6 +65,7 @@ router.get(
 router.post(
   "/withdrawals",
   rateLimits.withdrawal,
+  idempotency,
   organizerDashboardController.createWithdrawal
 );
 

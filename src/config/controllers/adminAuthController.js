@@ -3,6 +3,7 @@ const { User } = require('../models');
 const { comparePassword } = require('../../utils/hash');
 const { signToken } = require('../../utils/jwt');
 const auditLog = require('../../utils/auditLog');
+const { verifyTotpCode } = require('../../utils/totp');
 
 const DEMO_HASH = '$2b$12$4rxP/A0mS.834hNL5.uOie0h9gjHVAoKHiTNK6aju1l/Okr6tG1bG';
 
@@ -30,7 +31,11 @@ async function adminLogin(req, res) {
         'full_name',
         'email',
         'password_hash',
-        'role'
+        'role',
+        'status',
+        'token_version',
+        'mfa_enabled',
+        'mfa_secret'
       ]
     });
 
@@ -67,10 +72,39 @@ async function adminLogin(req, res) {
       });
     }
 
+    if (admin.status === 'suspended' || admin.status === 'deleted') {
+      return res.status(403).json({ success: false, message: 'Admin account is disabled or suspended.' });
+    }
+
+    if (process.env.ADMIN_MFA_REQUIRED === 'true' && !admin.mfa_enabled) {
+      return res.status(403).json({ success: false, message: 'Admin MFA enrollment is required.' });
+    }
+
+    if (admin.mfa_enabled && !admin.mfa_secret) {
+      return res.status(403).json({ success: false, message: 'Admin MFA configuration is incomplete.' });
+    }
+
+    if (admin.mfa_enabled && admin.mfa_secret) {
+      const mfaCode = String(req.body?.mfa_code || '').trim();
+      if (!verifyTotpCode(admin.mfa_secret, mfaCode)) {
+        auditLog({
+          actorId: admin.id,
+          actorRole: 'admin',
+          action: 'ADMIN_LOGIN_MFA',
+          targetType: 'ADMIN',
+          targetId: admin.id,
+          outcome: 'failure',
+          requestId: req.headers['x-request-id'],
+        });
+        return res.status(401).json({ success: false, message: 'Valid MFA code is required.' });
+      }
+    }
+
     const token = signToken({
       id: admin.id,
       email: admin.email,
-      role: admin.role
+      role: admin.role,
+      tv: Number(admin.token_version || 0)
     });
 
     auditLog({

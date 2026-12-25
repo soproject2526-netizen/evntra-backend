@@ -23,7 +23,7 @@ const fileFilter = (req, file, cb) => {
   if (ALLOWED_MIME.has(file.mimetype) && ALLOWED_EXT.has(ext)) {
     return cb(null, true);
   }
-  return cb(new Error("Only JPG, PNG and WebP images are allowed"), false);
+  const err = new Error("Only JPG, PNG and WebP images are allowed"); err.status = 400; return cb(err, false);
 };
 
 const upload = multer({

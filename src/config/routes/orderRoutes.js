@@ -11,6 +11,7 @@ const authMiddleware = require(
 );
 const adminOnly = require("../../middleware/adminOnly");
 const rateLimits = require("../../middleware/rateLimits");
+const { idempotency } = require("../../middleware/idempotency");
 
 
 /*
@@ -20,6 +21,7 @@ router.post(
   "/",
   authMiddleware,
   rateLimits.orderCreate,
+  idempotency,
   orderController.createOrder
 );
 

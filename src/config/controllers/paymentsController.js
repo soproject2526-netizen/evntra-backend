@@ -14,6 +14,7 @@ const {
   notifyPaymentSuccess,
   notifyPaymentFailed,
 } = require("../../services/paymentNotificationService");
+const auditLog = require("../../utils/auditLog");
 
 const {
   createRazorpayOrder,
@@ -39,7 +40,7 @@ async function createPayment(req, res, next) {
       order_id,
       payment_method,
       payment_sub_method,
-    } = req.body;
+    } = req.body || {};
 
     const customer_id = req.user?.id;
 
@@ -50,7 +51,8 @@ async function createPayment(req, res, next) {
       });
     }
 
-    if (!order_id || !payment_method) {
+    const parsedOrderId = Number(order_id);
+    if (!Number.isSafeInteger(parsedOrderId) || parsedOrderId <= 0 || !payment_method) {
       return res.status(400).json({
         success: false,
         message: "order_id and payment_method are required",
@@ -78,7 +80,7 @@ async function createPayment(req, res, next) {
 
     const order = await Order.findOne({
       where: {
-        id: order_id,
+        id: parsedOrderId,
         customer_id,
       },
       attributes: [
@@ -160,7 +162,7 @@ async function createRazorpayPaymentOrder(
 ) {
   try {
     const customer_id = req.user?.id;
-    const { payment_id } = req.body;
+    const { payment_id } = req.body || {};
 
     if (!customer_id) {
       return res.status(401).json({
@@ -431,7 +433,7 @@ async function verifyRazorpayPayment(req, res, next) {
       razorpay_payment_id,
       razorpay_order_id,
       razorpay_signature,
-    } = req.body;
+    } = req.body || {};
 
     if (!customer_id) {
       return res.status(401).json({
@@ -442,9 +444,9 @@ async function verifyRazorpayPayment(req, res, next) {
 
     if (
       !payment_id ||
-      !razorpay_payment_id ||
-      !razorpay_order_id ||
-      !razorpay_signature
+      typeof razorpay_payment_id !== "string" || !razorpay_payment_id.trim() ||
+      typeof razorpay_order_id !== "string" || !razorpay_order_id.trim() ||
+      typeof razorpay_signature !== "string" || !razorpay_signature.trim()
     ) {
       return res.status(400).json({
         success: false,
@@ -774,9 +776,52 @@ async function verifyRazorpayPayment(req, res, next) {
           lockedPayment.status !==
           "PENDING"
         ) {
-          throw new Error(
+          const conflict = new Error(
             `Payment cannot be completed because its status is ${lockedPayment.status}`
           );
+          conflict.status = 409;
+          throw conflict;
+        }
+
+        const lockedOrder =
+          await Order.findOne({
+            where: {
+              id: payment.order_id,
+            },
+
+            transaction,
+
+            lock: transaction.LOCK.UPDATE,
+          });
+
+        if (!lockedOrder) {
+          const notFound = new Error(
+            "Associated order not found during payment completion"
+          );
+          notFound.status = 404;
+          throw notFound;
+        }
+
+        /*
+         * Check order status BEFORE updating payment so a second attempt
+         * cannot be committed as SUCCESS for an order already PAID.
+         */
+        if (
+          lockedOrder.status ===
+          "PAID"
+        ) {
+          return;
+        }
+
+        if (
+          lockedOrder.status !==
+          "PENDING"
+        ) {
+          const conflict = new Error(
+            `Order cannot be marked PAID because its status is ${lockedOrder.status}`
+          );
+          conflict.status = 409;
+          throw conflict;
         }
 
         await lockedPayment.update(
@@ -798,42 +843,6 @@ async function verifyRazorpayPayment(req, res, next) {
             transaction,
           }
         );
-
-        const lockedOrder =
-          await Order.findOne({
-            where: {
-              id: payment.order_id,
-            },
-
-            transaction,
-
-            lock: transaction.LOCK.UPDATE,
-          });
-
-        if (!lockedOrder) {
-          throw new Error(
-            "Associated order not found during payment completion"
-          );
-        }
-
-        /*
-         * The order must still be pending.
-         */
-        if (
-          lockedOrder.status ===
-          "PAID"
-        ) {
-          return;
-        }
-
-        if (
-          lockedOrder.status !==
-          "PENDING"
-        ) {
-          throw new Error(
-            `Order cannot be marked PAID because its status is ${lockedOrder.status}`
-          );
-        }
 
         await lockedOrder.update(
           {
@@ -904,7 +913,7 @@ async function verifyRazorpayPayment(req, res, next) {
  */
 async function getPaymentsByOrderId(req, res, next) {
   try {
-    const { order_id } = req.params;
+    const parsedOrderId = Number(req.params.order_id);
 
     const customer_id = req.user?.id;
 
@@ -915,9 +924,16 @@ async function getPaymentsByOrderId(req, res, next) {
       });
     }
 
+    if (!Number.isSafeInteger(parsedOrderId) || parsedOrderId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid order_id",
+      });
+    }
+
     const order = await Order.findOne({
       where: {
-        id: order_id,
+        id: parsedOrderId,
         customer_id,
       },
       attributes: ["id"],
@@ -1063,9 +1079,11 @@ async function markPaymentFailed(req, res, next) {
 
       if (!lockedPayment || lockedPayment.status === "FAILED") return;
       if (lockedPayment.status !== "PENDING") {
-        throw new Error(
+        const conflict = new Error(
           `Payment cannot be marked failed because its status is ${lockedPayment.status}`
         );
+        conflict.status = 409;
+        throw conflict;
       }
 
       await lockedPayment.update(
@@ -1257,6 +1275,7 @@ async function razorpayWebhook(req, res, next) {
     }
 
     let paymentCompleted = false;
+    let reconciliationRequired = false;
 
     await Payment.sequelize.transaction(async (transaction) => {
       const lockedPayment = await Payment.findOne({
@@ -1293,9 +1312,23 @@ async function razorpayWebhook(req, res, next) {
       }
 
       if (lockedOrder.status !== "PENDING") {
-        throw new Error(
-          `Order cannot be marked PAID from webhook because its status is ${lockedOrder.status}`
-        );
+        // E.g. order expired by background job right before Razorpay captured payment.
+        // Do NOT silently mark PAID (inventory may be released); log for refund/reconciliation.
+        auditLog({
+          actorRole: "system",
+          action: "WEBHOOK_CAPTURED_ON_NON_PENDING_ORDER",
+          targetType: "ORDER",
+          targetId: lockedOrder.id,
+          outcome: "reconciliation_required",
+          details: {
+            payment_id: lockedPayment.id,
+            gateway_payment_id: gatewayPaymentId,
+            gateway_order_id: gatewayOrderId,
+            order_status: lockedOrder.status,
+          },
+        });
+        reconciliationRequired = true;
+        return;
       }
 
       if (
@@ -1325,6 +1358,14 @@ async function razorpayWebhook(req, res, next) {
         orderId: paymentLookup.order.id,
         eventId: paymentLookup.order.event_id,
         amount: paymentLookup.amount,
+      });
+    }
+
+    if (reconciliationRequired) {
+      return res.status(200).json({
+        success: true,
+        needs_reconciliation: true,
+        message: "Payment captured for non-pending order; flagged for reconciliation",
       });
     }
 

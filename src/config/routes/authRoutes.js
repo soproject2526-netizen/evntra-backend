@@ -8,7 +8,9 @@ const {
   sendResetCode,
   verifyResetCode,
   resetPassword,
+  logout,
 } = require('../controllers/authController');
+const requireAuth = require('../../middleware/requireAuth');
 const upload = require('../../middleware/upload');
 
 function limiter(windowMs, max, message) {
@@ -34,5 +36,6 @@ router.post('/google-login', googleLimiter, googleLogin);
 router.post('/forgot-password', resetLimiter, sendResetCode);
 router.post('/verify-reset-code', verifyLimiter, verifyResetCode);
 router.post('/reset-password', resetLimiter, resetPassword);
+router.post('/logout', requireAuth, logout);
 
 module.exports = router;

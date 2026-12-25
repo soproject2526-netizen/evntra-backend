@@ -1,7 +1,14 @@
-const { sequelize, Sequelize } = require("../models");
+const { sequelize, Sequelize } = require("../config/models");
 
 module.exports = async (req, res, next) => {
   try {
+    if (!req.user?.id) {
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required",
+      });
+    }
+
     const organizer = await sequelize.query(
       `SELECT id, user_id FROM organizers WHERE user_id = :uid LIMIT 1`,
       {

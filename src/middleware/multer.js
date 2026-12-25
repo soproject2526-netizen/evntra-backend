@@ -22,7 +22,8 @@ const storage = multer.diskStorage({
 
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname || "").toLowerCase();
-    const filename = `user_${req.user.id}_${crypto.randomBytes(16).toString("hex")}${ext}`;
+    const userId = req.user?.id || "anon";
+    const filename = `user_${userId}_${crypto.randomBytes(16).toString("hex")}${ext}`;
     cb(null, filename);
   },
 });
@@ -35,7 +36,7 @@ const fileFilter = (req, file, cb) => {
     return cb(null, true);
   }
 
-  return cb(new Error("Only JPG, PNG and WebP images are allowed"));
+  const err = new Error("Only JPG, PNG and WebP images are allowed"); err.status = 400; return cb(err, false);
 };
 
 const upload = multer({

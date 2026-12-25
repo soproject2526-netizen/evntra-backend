@@ -63,9 +63,9 @@ function verifyPaymentSignature({
   razorpaySignature,
 }) {
   if (
-    !razorpayOrderId ||
-    !razorpayPaymentId ||
-    !razorpaySignature
+    typeof razorpayOrderId !== "string" || !razorpayOrderId.trim() ||
+    typeof razorpayPaymentId !== "string" || !razorpayPaymentId.trim() ||
+    typeof razorpaySignature !== "string" || !razorpaySignature.trim()
   ) {
     return false;
   }

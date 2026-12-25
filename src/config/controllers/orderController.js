@@ -189,7 +189,7 @@ async function createOrder(req, res, next) {
      *
      * total = (ticket price + event base price) × quantity
      */
-    const pricePerTicket = ticketPrice + eventPrice;
+    const pricePerTicket = Number((ticketPrice + eventPrice).toFixed(2));
 
     const totalPrice = Number(
       (pricePerTicket * qty).toFixed(2)

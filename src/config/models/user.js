@@ -70,6 +70,29 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.DATE,
         allowNull: true,
       },
+
+      status: {
+        type: DataTypes.ENUM('active', 'suspended', 'deleted'),
+        allowNull: false,
+        defaultValue: 'active',
+      },
+
+      token_version: {
+        type: DataTypes.INTEGER,
+        allowNull: false,
+        defaultValue: 0,
+      },
+
+      mfa_enabled: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false,
+      },
+
+      mfa_secret: {
+        type: DataTypes.STRING(128),
+        allowNull: true,
+      },
     },
     {
       tableName: 'user',
