@@ -28,6 +28,9 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.STRING(150),
         allowNull: false,
         unique: true,
+        set(value) {
+          this.setDataValue('email', typeof value === 'string' ? value.trim().toLowerCase() : value);
+        },
       },
 
       phone: {
@@ -107,6 +110,16 @@ module.exports = (sequelize, DataTypes) => {
       foreignKey: 'user_id',
       as: 'comments',
     });
+  };
+  // Defense-in-depth: never accidentally serialize sensitive auth columns in API JSON.
+  User.prototype.toJSON = function toJSON() {
+    const values = { ...this.get() };
+    delete values.password_hash;
+    delete values.reset_code;
+    delete values.reset_code_expiry;
+    delete values.mfa_secret;
+    delete values.token_version;
+    return values;
   };
   return User;
 };

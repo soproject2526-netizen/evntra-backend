@@ -1,19 +1,21 @@
-const { OrganizerBusinessInfo, sequelize, Sequelize } = require('../models');
+const { OrganizerBusinessInfo, User } = require('../models');
 
 async function canAccessOrganizer(req, organizerId) {
   const oid = Number(organizerId);
   if (!Number.isSafeInteger(oid) || oid <= 0) return false;
 
-  const rows = await sequelize.query(
-    'SELECT id, user_id FROM organizers WHERE id = :oid LIMIT 1',
-    { replacements: { oid }, type: Sequelize.QueryTypes.SELECT },
-  );
-  const organizer = Array.isArray(rows) ? rows[0] : rows;
-  if (!organizer) return false;
+  // Admins can inspect any organizer's business info.
+  if (req.user?.role === 'admin') {
+    const target = await User.findByPk(oid, { attributes: ['id', 'role'] });
+    return Boolean(target);
+  }
 
-  if (req.user?.role === 'admin') return true;
+  // Organizers can access only their own record (organizer_id === user.id in ENVENZA).
+  if (req.user?.role === 'organizer' && Number(req.user?.id) === oid) {
+    return true;
+  }
 
-  return Number(organizer.user_id) === Number(req.user?.id);
+  return false;
 }
 
 function cleanString(value, max) {
@@ -26,10 +28,14 @@ function cleanString(value, max) {
 // Create or Update Business Info
 exports.upsertBusinessInfo = async (req, res) => {
   try {
-    const { organizerId } = req.params;
+    const oid = Number(req.params.organizerId);
+    if (!Number.isSafeInteger(oid) || oid <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid organizerId' });
+    }
+
     const { gst_number, pan_number, country, address } = req.body || {};
 
-    if (!(await canAccessOrganizer(req, organizerId))) {
+    if (!(await canAccessOrganizer(req, oid))) {
       return res.status(403).json({
         success: false,
         message: 'Not allowed to modify this organizer',
@@ -49,7 +55,7 @@ exports.upsertBusinessInfo = async (req, res) => {
     }
 
     await OrganizerBusinessInfo.upsert({
-      organizer_id: Number(organizerId),
+      organizer_id: oid,
       gst_number: gst ? gst.toUpperCase() : null,
       pan_number: pan ? pan.toUpperCase() : null,
       country: ctry,
@@ -72,9 +78,12 @@ exports.upsertBusinessInfo = async (req, res) => {
 // Get Business Info
 exports.getBusinessInfo = async (req, res) => {
   try {
-    const { organizerId } = req.params;
+    const oid = Number(req.params.organizerId);
+    if (!Number.isSafeInteger(oid) || oid <= 0) {
+      return res.status(400).json({ success: false, message: 'Invalid organizerId' });
+    }
 
-    if (!(await canAccessOrganizer(req, organizerId))) {
+    if (!(await canAccessOrganizer(req, oid))) {
       return res.status(403).json({
         success: false,
         message: 'Not allowed to view this organizer',
@@ -82,7 +91,7 @@ exports.getBusinessInfo = async (req, res) => {
     }
 
     const info = await OrganizerBusinessInfo.findOne({
-      where: { organizer_id: Number(organizerId) },
+      where: { organizer_id: oid },
     });
 
     return res.json({

@@ -199,6 +199,24 @@ async function ensureSchema() {
     }
   }
 
+  // Aggregated rating columns used by the Event model / reviewController.
+  // Older databases do not have them, which makes GET /api/reviews/event/:id
+  // and POST /api/reviews fail with "Unknown column 'average_rating'".
+  for (const [table, column, definition] of [
+    ["events", "average_rating", "DECIMAL(3, 2) NOT NULL DEFAULT 0"],
+    ["events", "total_reviews", "INT NOT NULL DEFAULT 0"],
+  ]) {
+    try {
+      await ensureColumn(table, column, definition);
+    } catch (error) {
+      failures.push(`${table}.${column}`);
+      console.error(
+        `Schema check failed for ${table}.${column}:`,
+        error.message,
+      );
+    }
+  }
+
   // Columns used by the organizer KYC model that may be missing on older
   // databases.
   const kycColumns = [

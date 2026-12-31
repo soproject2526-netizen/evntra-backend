@@ -7,6 +7,8 @@ const nodemailer = require('nodemailer');
 const cloudinary = require('../cloudinary');
 const { validateFileBuffer } = require('../../utils/fileMagicBytes');
 const { OAuth2Client } = require('google-auth-library');
+const auditLog = require('../../utils/auditLog');
+const { verifyTotpCode } = require('../../utils/totp');
 
 // ================= HELPERS =================
 const RESET_CODE_TTL_MS = 10 * 60 * 1000;
@@ -19,7 +21,8 @@ const COMMON_PASSWORDS = new Set([
 ]);
 
 function normalizeEmail(value) {
-  return String(value || '').trim().toLowerCase();
+  if (typeof value !== 'string') return '';
+  return value.trim().toLowerCase();
 }
 
 function isValidEmail(email) {
@@ -92,8 +95,14 @@ function clearAttempts(email) {
 }
 
 function parseCityId(value) {
-  const cityId = Number(value);
-  return Number.isSafeInteger(cityId) && cityId > 0 ? cityId : null;
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const cityId = Number(value.trim());
+    return Number.isSafeInteger(cityId) && cityId > 0 ? cityId : null;
+  }
+  return null;
 }
 
 // ================= EMAIL TRANSPORTER =================
@@ -337,7 +346,17 @@ async function signup(req, res, next) {
       token,
     });
   } catch (err) {
-    next(err);
+    if (
+      err?.name === 'SequelizeUniqueConstraintError' ||
+      err?.original?.code === 'ER_DUP_ENTRY' ||
+      err?.parent?.code === 'ER_DUP_ENTRY'
+    ) {
+      return res.status(409).json({
+        success: false,
+        message: 'Email is already registered',
+      });
+    }
+    return next(err);
   }
 }
 
@@ -398,6 +417,50 @@ async function signin(req, res, next) {
 
     if (user.status === 'suspended' || user.status === 'deleted') {
       return res.status(403).json({ success: false, message: 'Account is disabled or suspended' });
+    }
+
+    // Enforce Admin MFA and audit logging even on the unified /api/auth/signin route.
+    if (user.role === 'admin') {
+      if (process.env.ADMIN_MFA_REQUIRED === 'true' && !user.mfa_enabled) {
+        return res.status(403).json({
+          success: false,
+          message: 'Admin MFA enrollment is required.',
+        });
+      }
+      if (user.mfa_enabled && !user.mfa_secret) {
+        return res.status(403).json({
+          success: false,
+          message: 'Admin MFA configuration is incomplete.',
+        });
+      }
+      if (user.mfa_enabled && user.mfa_secret) {
+        const mfaCode = String(req.body?.mfa_code || '').trim();
+        if (!verifyTotpCode(user.mfa_secret, mfaCode)) {
+          auditLog({
+            actorId: user.id,
+            actorRole: 'admin',
+            action: 'ADMIN_LOGIN_MFA',
+            targetType: 'ADMIN',
+            targetId: user.id,
+            outcome: 'failure',
+            requestId: req.headers['x-request-id'],
+          });
+          return res.status(401).json({
+            success: false,
+            requires_mfa: true,
+            message: 'Valid MFA code is required.',
+          });
+        }
+      }
+      auditLog({
+        actorId: user.id,
+        actorRole: 'admin',
+        action: 'ADMIN_LOGIN',
+        targetType: 'ADMIN',
+        targetId: user.id,
+        outcome: 'success',
+        requestId: req.headers['x-request-id'],
+      });
     }
 
     if (selectedCityId != null) {

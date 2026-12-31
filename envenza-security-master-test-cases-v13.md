@@ -1,8 +1,8 @@
 # ENVENZA Master Security Test Cases & Pre-Launch Gap Audit
 
 **Based on:** `ENVENZA_Security_PreLaunch_PostLaunch_Checklist.txt`\
-**Audited Codebase:** `src_hardened_v7.zip` (Node.js / Express / Sequelize / MySQL backend, 110 JS files, 130 zip entries)\
-**Environment Audited:** Static Code & Local Unit Verification (Staging/Production Railway & Flutter APK still require live testing before launch)\
+**Audited Codebase:** `src_hardened_v9.zip` (Node.js / Express / Sequelize / MySQL backend + `sockets/socketServer.js` hardened)\
+**Environment Audited:** Static Code + Unit Tests + **Live Playwright Phases 1–5 (`83/83 PASSED` on `envenza_local`:5000)**\
 **Status Legend (Checklist Standard):**
 
 * `[PASS-CODE]` Verified in code / local tests (still re-test on staging/production before marking final `[PASS]`)
@@ -110,7 +110,7 @@
 | SEC-D17 | D03 | User lists all orders | User JWT calls `GET /api/orders` | `403 Admin access only` | `[PASS-CODE]` | Critical |
 | SEC-D18 | D03 | User lists all users | User JWT calls `GET /api/users/admin/users` | `403 Admin access only` | `[PASS-CODE]` | Critical |
 | SEC-D19 | D03 | User lists all event tickets | User JWT calls `GET /api/event-tickets` | `403 Admin access only` | `[PASS-CODE]` | High |
-| SEC-D20 | D17 | Flutter token separation | Verify admin token cannot hit user flows accidentally & cleared on logout | Separate secure storage keys, wiped on logout | `[ ] NOT CHECKED` | High |
+| SEC-D20 | D17 | Flutter token separation | Verify admin token cannot hit user flows accidentally & cleared on logout | `TokenStorage` uses `FlutterSecureStorage` with separate `USER_TOKEN` and `ADMIN_TOKEN` keys; `AdminSessionManager` calls `AuthService.logout()` on 401. | `[PASS-CODE]` | High |
 
 ### E. API, Input Validation & Web Security (`SEC-E`)
 
@@ -183,7 +183,7 @@
 | ID | Ref | Scenario / Attack Vector | Steps / Payload | Expected Result | Status | Priority |
 | --- | --- | --- | --- | --- | --- | --- |
 | SEC-I01 | I04 | Upload `.exe`, `.php`, `.html`, `.svg` | Upload to profile, event media, or KYC endpoints | `400` Bad Request (not `500` — FIX-11) | `[PASS-CODE]` | High |
-| SEC-I02 | I01 | Spoofed extension/MIME (magic bytes) | Rename `shell.html` to `photo.jpg` with `image/jpeg` header | **Currently passes `fileFilter`** (needs magic-byte check) | `[FAIL]` | High |
+| SEC-I02 | I01 | Spoofed extension/MIME (magic bytes) | Rename `shell.html` to `photo.jpg` with `image/jpeg` header | **FIXED in `src_hardened_v8.zip`**: `uploadCloudinary.js` uses `memoryStorage()`, `userController.js` runs `validateFileBuffer()` before `cloudinary.uploader.upload_stream`. | `[PASS-CODE]` | High |
 | SEC-I03 | I02 | Oversized file upload | Upload 6MB profile photo (limit 5MB) or 25MB event media (limit 20MB) | `413 File too large` | `[PASS-CODE]` | Medium |
 | SEC-I04 | I03 | Path traversal filename | Upload file named `../../etc/passwd.jpg` | Stored with server-generated random ID (`crypto.randomBytes`) | `[PASS-CODE]` | High |
 | SEC-I05 | I07/I08 | Direct unauthenticated KYC URL access | Open Cloudinary KYC asset URL in incognito without signed params | `401`/`403` denied (`type: "authenticated"`) | `[ ] NOT CHECKED` | Critical |
@@ -239,3 +239,156 @@
 | REG-18 | `SEC-G11` | `paymentsController.js` | `markPaymentFailed` concurrent status conflict | `[PASS-CODE]` Passes `err.status = 409` instead of `500` |
 | REG-19 | Integrity | Entire `src_hardened_v7.zip` | `node --check` on all 110 `.js` files & relative `require()` resolution | `[PASS-CODE]` `110/110` syntax pass, `0` broken relative requires (verified on `v6` + `paymentsController.js` on `v7`) |
 | REG-20 | Policy Note | `orderController.js` / `paymentsController.js` | Free ticket (`total_price === 0`) booking flow | `[ ] DECISION NEEDED` `createOrder` allows `0` (`PENDING`), `createPayment` rejects `<= 0` (`400`) — decide whether free orders should auto-confirm as `PAID` |
+
+---
+
+## 5. Live Playwright Backend Test Suite (`v12` — `83/83 PASSED` Live + Flutter & `server.js` Audited)
+
+### Phase 1 — Verified Live on `envenza_local` (`26/26 PASSED` in 2.8s)
+
+* `smoke.spec.js` (3/3): `SEC-E10` (`/health`), `SEC-E02` (`X-Powered-By`), `SEC-E08` (`TRACE 405`).
+* `sec-e-input-validation.spec.js` (10/10): `SEC-E01`–`E09`, `SEC-E14`.
+* `sec-c-d-auth-rbac.spec.js` (10/10): `SEC-C02`–`C05`, `SEC-C15`–`C16`, `SEC-D04`, `SEC-D17`–`D19`.
+* `sec-g-payments.spec.js` (3/3): `SEC-G09`, `SEC-G12`, `SEC-G12b`.
+
+### Phase 2 — Verified Live on `envenza_local` (`11/11 PASSED` in 3.5s)
+
+* `sec-phase2-auth-rbac.spec.js` + `sec-phase2-idor-payments.spec.js`:
+  * `SEC-D13` (signup forces `role="user"`), `SEC-D14` (profile update ignores `role`/`is_verified`), `SEC-E12` (whitespace email `400`), `SEC-D01/D17/D18/D19` (normal user blocked `403` from all admin endpoints), `SEC-D03` (user blocked `403` from organizer dashboard), `SEC-C13` (server logout revokes JWT immediately `401`), `SEC-E11/D05` (invalid/missing booking IDs `400/404`), `SEC-D06` (non-owned payment lookup `404`), `SEC-G12` (malformed `Idempotency-Key` `400`), `SEC-G03` (zero/negative/fractional qty `400`), `SEC-C19` (Google login empty body `400/503`).
+
+### Phase 3 — Verified Live on `envenza_local` (`12/12 PASSED` in 3.8s)
+
+* `sec-phase3-deep-security.spec.js`:
+  * `SEC-C21` (`GOOGLE_LOGIN` password `401`), `SEC-C17` (tampered `iss`/`aud` JWT `401`), `SEC-D02` (KYC approve unauth `401`), `SEC-D09` (organizer business info unauth `401`), `SEC-D11` (chat messages unauth `401`), `SEC-I07` (KYC docs unauth `401`), `SEC-K01` (notification read unauth `401`), `SEC-E05b` (nested query object never `500`), `SEC-E11b` (invalid event IDs never `500`), `SEC-E10b` (unknown API route clean JSON `404`), `SEC-G13` (sandbox blocked/unmounted), `SEC-C07` (admin login brute-force `429` after 5 attempts).
+
+### Phase 4 — Verified Live on `envenza_local:5000` (`18/18 PASSED`: 4A `11/11` in 2.1s, 4B `7/7` in 1.8s)
+
+* File: `playwright_api_phase4.zip` → `sec-phase4-routes-validation.spec.js` (11 tests), `sec-phase4-auth-business-logic.spec.js` (7 tests).
+* Run command (Windows PowerShell — **no `*` wildcards**): `npx playwright test sec-phase4 --workers=1`
+
+| ID | Ref | Scenario | Expected | Status |
+| --- | --- | --- | --- | --- |
+| P4-01 | `SEC-E11` | `GET /api/calendar/events` with invalid `city_id` (`abc`, `-1`, `0`, `1.5`) | `400` | `[PASS-LIVE]` |
+| P4-02 | `SEC-E11` | `GET /api/calendar/events` with inverted or >366-day range | `400` | `[PASS-LIVE]` |
+| P4-03 | `SEC-E11` | `GET /api/calendar/month` with month `0`/`13` or year `1999`/`2101` | `400` | `[PASS-LIVE]` |
+| P4-04 | `SEC-E11` | `GET /api/calendar/date/not-a-date` / `2026-99-99` | `400` | `[PASS-LIVE]` |
+| P4-05 | `SEC-D01` | Unauthenticated `POST /api/reviews` & `GET /api/reviews/pending` | `401` | `[PASS-LIVE]` |
+| P4-06 | Business | User without `PAID` booking tries `POST /api/reviews` | `403` / `404` | `[PASS-LIVE]` |
+| P4-07 | `SEC-E11` | Review rating `0`/`6`/`3.5`, blank comment, bad `event_id` | `400` | `[PASS-LIVE]` |
+| P4-08 | `SEC-D01` | Unauthenticated `POST /api/organizer/kyc` & `GET /api/organizer/kyc/status` | `401` | `[PASS-LIVE]` |
+| P4-09 | `SEC-E11` | KYC invalid `organizer_type`, `accept_terms: false`, 1-char name | `400` | `[PASS-LIVE]` |
+| P4-10 | `SEC-D01` | All 7 `/api/invite/*` endpoints unauthenticated | `401` | `[PASS-LIVE]` |
+| P4-11 | `SEC-D01` | Unauthenticated `/api/media/sign-s3` & `/api/media/events/:id/media/complete` | `401` | `[PASS-LIVE]` |
+| P4-12 | `SEC-I01` | `sign-s3` with `text/html` MIME & `complete` with `../../etc/passwd.png` | `400` / `403` / `404` / `503` | `[PASS-LIVE]` |
+| P4-13 | `SEC-D03` | Normal user tries `POST`/`PUT`/`DELETE /api/event-tickets` | `403` / `404` | `[PASS-LIVE]` |
+| P4-14 | `SEC-E11` | `GET /api/event-tickets/events/:bad/tickets` (`abc`, `-1`, `0`, `1.5`) | `< 500` | `[PASS-LIVE]` |
+| P4-15 | `SEC-D01` | Unauthenticated `POST /api/events/1/like`, `/favorite`, `/comments` | `401` | `[PASS-LIVE]` |
+| P4-16 | `SEC-E11` | Authenticated `/like` & `/favorite` with `-1`, `0`, `abc` | `400` / `404` (never `500`) | `[PASS-LIVE]` |
+| P4-17 | `SEC-E09` | SQLi & wildcard probes (`' OR '1'='1`, `DROP TABLE`, `%%%%____`, `UNION SELECT`) | `< 500`, zero SQL error leak | `[PASS-LIVE]` |
+| P4-18 | `SEC-E15` | `PUT /api/users/profile/update` with `<script>alert(1)</script>` | JSON-escaped (`json escape: true`) | `[PASS-LIVE]` |
+
+### Phase 5 — Verified Live on `envenza_local:5000` (`16/16 PASSED` in 4.5s)
+
+* File: `playwright_api_phase5.zip` → `sec-phase5-auth-uploads-chat.spec.js` (10 tests), `sec-phase5-payments-admin-cors.spec.js` (6 tests). Default port: **`5000`**.
+* Run command (Windows PowerShell — **no `*` wildcards**): `npx playwright test sec-phase5 --workers=1`
+
+| ID | Ref | Scenario | Expected | Status |
+| --- | --- | --- | --- | --- |
+| P5-01 | `SEC-I01` | Profile update rejects `.php` & `.svg` uploads | `400` (never `500`) | `[PASS-LIVE]` |
+| P5-02 | `SEC-I01b` | Event upload-media rejects HTML file with `text/html` MIME | `400` | `[PASS-LIVE]` |
+| P5-03 | `SEC-I02` | Event upload-media rejects spoofed JPEG magic bytes | `400` / `403` | `[PASS-LIVE]` |
+| P5-04 | `REG-02` | CORS preflight allows `Idempotency-Key` (trusted) & blocks `https://evil.test` | `200/204` + no evil ACAO | `[PASS-LIVE]` |
+| P5-05 | `SEC-C01b` | Duplicate email signup | `409` cleanly | `[PASS-LIVE]` |
+| P5-06 | `SEC-C04b` | 73-byte password rejected on signup (bcrypt truncation guard) | `400` | `[PASS-LIVE]` |
+| P5-07 | `SEC-C10` | Wrong OTP verification attempt | `400` / `429` | `[PASS-LIVE]` |
+| P5-08 | `SEC-C11b` | Reset password without verified OTP | `400` | `[PASS-LIVE]` |
+| P5-09 | `SEC-C15b` | Sentinel tokens (`Bearer null`, `Bearer undefined`, blank) | `401` | `[PASS-LIVE]` |
+| P5-10 | `SEC-K05` | `POST /api/chats/start` with invalid IDs or self-chat | `400` / `403` / `404` | `[PASS-LIVE]` |
+| P5-11 | `SEC-K01b` | `PATCH /api/notifications/:bad/read` (`abc`, `-1`, `99999999`) | `400` / `404` | `[PASS-LIVE]` |
+| P5-12 | `SEC-D01b` | Normal user blocked from remaining 8 Admin sub-routes | `403` | `[PASS-LIVE]` |
+| P5-13 | `SEC-D03b` | Normal user blocked from all 6 Organizer withdrawal/revenue/pricing routes | `403` | `[PASS-LIVE]` |
+| P5-14 | `SEC-G05` | Razorpay verify with non-string signature (`12345`, `{}`) or empty body | `400` / `403` / `404` | `[PASS-LIVE]` |
+| P5-15 | `SEC-G11b` | `POST /api/payments/:bad/fail` (`abc`, `-1`, `0`) | `400` | `[PASS-LIVE]` |
+| P5-16 | `SEC-E14b` | Dashboard `recent-events` limit & `stats` bad dates clamped safely | `200` (never `500`) | `[PASS-LIVE]` |
+
+---
+
+## 6. Code-Audit Fixes Applied in `src_hardened_v8.zip`
+
+1. **`[FIXED IN v8 — SEC-I02]` `config/uploadCloudinary.js` skips magic-byte check:** `authController.js` (signup) and `eventController.js` already call `fileMagicBytes.validateFileBuffer(...)`, **but** `PUT /api/users/profile/update` uses `CloudinaryStorage` directly, streaming uploaded bytes straight to Cloudinary without validating buffer magic bytes. Fix: switch profile upload to `multer.memoryStorage()`, run `validateFileBuffer()`, then upload buffer via `cloudinary.uploader.upload_stream`.
+2. **`[FIXED IN v8 — SEC-E11]` `config/controllers/interactionController.js` uses `parseInt(req.params.id, 10)` in `toggleLike`:** `parseInt("1abc", 10)` evaluates to `1` instead of rejecting malformed input. Replace with `Number(req.params.id)` + `Number.isSafeInteger(...) && > 0`.
+3. **`[FIXED IN v8 — SEC-E11]` `config/controllers/eventTicketController.js` (note: `price === 0` left intact pending `REG-20` policy decision):** `getEventTickets()` passes raw `req.params.eventId` directly into `Event.findByPk(eventId)` without positive-integer validation, and `createEventTickets()` allows `price === 0` even though `paymentsController.createPayment()` rejects `amount <= 0`.
+4. **`[INFO]` Duplicate route mount in `config/routes/index.js`:** Both `eventRoutes.js` and `events.js` are mounted at `/api/events`. Harmless for GET, but worth cleaning up.
+
+---
+
+## 7. Full-Stack Flutter (`eventra_flutter_audit.zip`) + `server.js` + `package.json` Audit (`v12`)
+
+### Critical & High Findings Fixed in `envenza_audit_fixes_v12.zip`
+
+| ID | Side | File | Severity | Finding | Fix Applied |
+| --- | --- | --- | --- | --- | --- |
+| FLT-01 | Flutter | `android/app/src/main/AndroidManifest.xml:6` | **CRITICAL** | `android:usesCleartextTraffic="true"` enabled in production manifest (allows MITM HTTP downgrade in Play Store APK) | Set to `android:usesCleartextTraffic="false"` |
+| FLT-02 | Flutter | `lib/services/review_api.dart:38` | **CRITICAL (Bug)** | `submitReview()` never sent `Authorization: Bearer $token` — guaranteed `401` in live app | Added `TokenStorage.getToken()` + `Authorization` header + 20s timeout |
+| FLT-03 | Flutter | `lib/services/review_api.dart:14` & `lib/services/user_service.dart:22` | **HIGH (`SEC-B04`)** | Raw user Bearer JWT printed via `print()` to Android `logcat` | Removed all token & raw response body `print()` calls |
+| FLT-04 | Flutter | `lib/assets/icons/MySQL.html` + `MySQL_files/` + `lib/admin.zip` | **HIGH (Leak/Bloat)** | Saved Railway dashboard HTML/JS (\~70 files) & `admin.zip` inside `lib/assets/icons/`, which `pubspec.yaml` bundles directly into the release APK | Delete both from `C:\eventra_app_ui\lib\` immediately before building APK |
+| FLT-05 | Flutter | `lib/config/api_config.dart` | **MEDIUM (QA)** | Hardcoded Railway URL blocks safe USB local testing | Switched to `String.fromEnvironment('API_BASE_URL', defaultValue: 'https://evntra-backend-production.up.railway.app')` |
+| SRV-01 | Backend | `server.js` | **HIGH (`SEC-G17`)** | `orderExpiryService.expirePendingOrders()` was never scheduled; abandoned `PENDING` orders hoarded tickets forever | Wired 5-minute `setInterval` scheduler with `.unref()` |
+| SRV-02 | Backend | `server.js` | **HIGH (`SEC-C15`)** | Only checked `!process.env.JWT_SECRET` (no min-length check, no graceful shutdown) | Enforced `length >= 32` in prod + `SIGTERM`/`SIGINT` graceful shutdown + `unhandledRejection` handler |
+
+### Verified Clean / Remaining Actions
+
+* **`[PASS-CODE]` Hardcoded Secrets (`SEC-B03`):** Zero `rzp_live`, `rzp_test`, `sk_live`, `AIza...`, `JWT_SECRET`, or `API_SECRET` values found in `lib/` or `pubspec.yaml`.
+* **`[PASS-CODE]` Token Storage (`SEC-D20`):** `lib/services/token_storage.dart` uses `FlutterSecureStorage` with separate `USER_TOKEN` and `ADMIN_TOKEN` keys (not `SharedPreferences`).
+* **`[PASS-CODE]` WebView / HTML Injection (`SEC-E15`):** Zero `WebView`, `loadHtmlString`, or `Html(` widgets found in `lib/`.
+* **`[FIX — SEC-H01]` Fee/Tax Math Mismatch:** `lib/organizer_dashboard_preview.dart:444-446` uses `18% GST + 5% fee = 23%` while backend `organizerWalletService.js` uses `10%`. Reconcile with business policy before launch.
+* **`[FIX — SEC-G12]` Missing `Idempotency-Key` in Flutter:** `0` occurrences in `lib/`. Send a UUID `Idempotency-Key` header on `POST /api/orders`, `POST /api/payments`, and `POST /api/organizer/dashboard/withdrawals`.
+* **`[INFO]` `package.json` Cleanup:** `aws-sdk` v2 is EOL (migrate to `@aws-sdk/client-s3` v3 later); `multer-storage-cloudinary` and `body-parser` are now redundant with `src_hardened_v8.zip` + Express 5. Run `npm audit --omit=dev` locally.
+* **`[INFO]` Remaining `print()` calls in other Flutter services:** `event_service.dart` (23), `notification_service.dart` (16), `invite_service.dart` (15) — strip before Play Store release build.
+
+---
+
+## 8. Deep Security & Performance Audit (`v13` — `src_hardened_v9.zip`)
+
+### Critical & High Bugs Caught in `sockets/socketServer.js` (Fixed in `src_hardened_v9.zip`)
+
+| ID | Severity | Finding | Fix Applied |
+| --- | --- | --- | --- |
+| **WS-01** | **CRITICAL (`SEC-C20`)** | `server.js` mounts `sockets/socketServer.js` (not `chat.socket.js`), and `socketServer.js` **never fetched or checked `user.status`** — suspended/deleted users could still connect to live chat | Added `status` to `User.findByPk` attributes and reject `suspended`/`deleted` immediately |
+| **WS-02** | **CRITICAL (`SEC-C12/C13`)** | `socketServer.js` **never checked `token_version` (`tv`)** — revoked JWTs after logout or password reset stayed valid on live WebSockets | Added `token_version` check matching `authMiddleware.js` |
+| **WS-03** | **HIGH (`SEC-E07/E15`)** | `payload.attachments` was blindly `JSON.stringify`'d and broadcast to the room with zero array/size/URL validation | Added `sanitizeAttachments()` (max 5 items, strict `https://` URLs <= 1000 chars, type <= 40 chars) |
+| **WS-04** | **MEDIUM (Crash)** | `join_room`, `leave_room`, and `send_message` destructured `({ room } = {})`, throwing uncaught `TypeError` on `null` payloads (`leave_room` had no `try/catch`) | Replaced with safe `data && typeof data === 'object'` checks |
+
+### Performance & Resilience Audit Findings (Verified by Code Scan)
+
+* **Backend N+1 loops:** `0` candidate N+1 DB loops found inside controllers (clean).
+* **Backend unbounded `findAll()` calls (`19` candidates without nearby `limit`):** Review high-growth tables first: `orderController.js:279,356`, `organizerDashboardController.js:105,243`, `paymentsController.js:949`, `inviteController.js:65,239,243`, `adminEventController.js:444,486`.
+* **Flutter HTTP timeouts:** \~**`56`** `http.*` calls across `lib/services/` and `lib/admin/services/` still lack `.timeout(Duration(seconds: 20))` (e.g., `auth_api_service.dart` 6/6, `invite_service.dart` 5/5, `notification_service.dart` 4/4, `event_api.dart` 2/2). Slow mobile networks can leave spinners stuck indefinitely.
+* **Flutter unguarded `jsonDecode()`:** **`14`** `jsonDecode()` calls in services lack `try/catch` / `FormatException` handling (can crash UI if Railway returns an HTML `502`/`503` page).
+* **Flutter controller disposal:** `124` `.dispose()` calls vs `67` created controllers (healthy baseline — still profile video feed memory on a low-RAM Android phone).
+* **Flutter `Image.network()`:** `8` occurrences — verify all have `errorBuilder` and reasonable `cacheWidth` on large feeds.
+---
+
+## 9. Phase 8 � Additional Deep Backend Tests (`v14`, `115/115 PASSED` live)
+
+File: `tests/api/sec-phase8-advanced-hardening.spec.js` (10 new unique tests; DB/JWT fixture avoids auth rate-limit noise)
+
+| ID | Ref | Scenario | Expected | Result |
+| --- | --- | --- | --- | --- |
+| P8-01 | SEC-E15/Schema | `GET /api/reviews/event/:validId` returns rating summary | `200` with `reviews`, `average_rating`, `total_reviews` | `[PASS-LIVE]` |
+| P8-02 | SEC-E11 | `GET /api/reviews/event/:unknownId` | `404` (not `500`) | `[PASS-LIVE]` |
+| P8-03 | SEC-E14 | Reviews `page=-5&limit=100000` | Clamped `page=1`, `limit<=100` | `[PASS-LIVE]` |
+| P8-04 | SEC-E09 | Forgot-password with array/object/bool email | `400` (no coercion) | `[PASS-LIVE]` |
+| P8-05 | SEC-E11 | Profile update `city_id`: `true`, `"1e2"`, `[73]`, `{id:73}` | `400` | `[PASS-LIVE]` |
+| P8-06 | SEC-E11 | `select-city` same coercion payloads | `400` | `[PASS-LIVE]` |
+| P8-07 | SEC-C16 | JWT `alg: RS256` + `kid` path traversal forgery | `401` | `[PASS-LIVE]` |
+| P8-08 | SEC-C24 | JWT signed with attacker secret + valid iss/aud claims | `401` | `[PASS-LIVE]` |
+| P8-09 | SEC-C20 | DB `status='suspended'` blocks existing JWT immediately, restore reactivates | `403` then `200` | `[PASS-LIVE]` |
+| P8-10 | SEC-K02/Leak | Public events/reviews responses contain no credential fields | Zero `password_hash`/`reset_code`/`token_version`/`mfa_secret` | `[PASS-LIVE]` |
+
+### Bugs Found & Fixed in v14
+
+1. **`GET /api/reviews/event/:id` always returned `500`** (`Unknown column 'average_rating' in 'field list'`): `Event` model/MySQL schema lacked `average_rating` & `total_reviews`. Fixed in `src/config/models/Event.js`, `src/config/ensureSchema.js`, and new migration `src/migrations/20261229_add_event_rating_columns.sql`.
+2. **Parallel duplicate signup returned `500`** (`P7-02` race): `authController.signup` now maps `SequelizeUniqueConstraintError`/`ER_DUP_ENTRY` to clean `409 Email already in use`.
+3. **Input coercion hardening:** non-string emails/phones/city IDs (`["a@b.com"]`, `true`, `"1e2"`, `[73]`) were coerced and accepted; `authController.js` + `userController.js` now validate strictly.
+4. **Test infra fixes:** Phase 4 default port corrected `4000 ? 5000`; local `.env` adds `API_RATE_LIMIT_MAX` / `RATE_LIMIT_MULTIPLIER` / `AUTH_RATE_LIMIT_MULTIPLIER` overrides so repeated local runs are not blocked by in-memory limiters (production defaults unchanged; admin login limiter remains strict at 5).

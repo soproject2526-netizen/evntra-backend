@@ -112,7 +112,7 @@ app.use((req, res, next) => {
 app.use(
   rateLimit({
     windowMs: 60 * 1000,
-    max: 120,
+    max: Math.max(1, Number(process.env.API_RATE_LIMIT_MAX) || 120),
     standardHeaders: true,
     legacyHeaders: false,
     handler: (req, res) =>

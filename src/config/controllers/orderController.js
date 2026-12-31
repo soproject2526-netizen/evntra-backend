@@ -20,11 +20,22 @@ const { TICKET_TYPES } = require("../enums");
  * customer_id always comes from req.user.id.
  * The client must never be allowed to choose the customer.
  */
+function parseStrictPositiveInt(value) {
+  if (typeof value === "number") {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value === "string" && /^\d+$/.test(value.trim())) {
+    const n = Number(value.trim());
+    return Number.isSafeInteger(n) && n > 0 ? n : null;
+  }
+  return null;
+}
+
 async function createOrder(req, res, next) {
   const transaction = await sequelize.transaction();
 
   try {
-    const event_id = Number(req.body?.event_id);
+    const event_id = parseStrictPositiveInt(req.body?.event_id);
     const { ticket_type, quantity } = req.body || {};
 
     const customer_id = req.user?.id;
@@ -38,7 +49,7 @@ async function createOrder(req, res, next) {
       });
     }
 
-    if (!Number.isSafeInteger(event_id) || event_id <= 0 || !ticket_type || quantity === undefined) {
+    if (!event_id || !ticket_type || quantity === undefined) {
       await transaction.rollback();
 
       return res.status(400).json({
@@ -47,13 +58,13 @@ async function createOrder(req, res, next) {
       });
     }
 
-    const qty = Number(quantity);
+    const qty = parseStrictPositiveInt(quantity);
     const MAX_TICKETS_PER_ORDER = Math.min(
       25,
       Math.max(1, parseInt(process.env.MAX_TICKETS_PER_ORDER || "10", 10) || 10)
     );
 
-    if (!Number.isInteger(qty) || qty <= 0 || qty > MAX_TICKETS_PER_ORDER) {
+    if (!qty || qty > MAX_TICKETS_PER_ORDER) {
       await transaction.rollback();
 
       return res.status(400).json({
@@ -276,8 +287,14 @@ async function createOrder(req, res, next) {
  */
 async function getAllOrders(req, res, next) {
   try {
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const offset = (page - 1) * limit;
+
     const orders = await Order.findAll({
       order: [["id", "DESC"]],
+      limit,
+      offset,
 
       include: [
         {
@@ -353,12 +370,18 @@ async function getUserBookings(req, res, next) {
       });
     }
 
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const offset = (page - 1) * limit;
+
     const bookings = await Order.findAll({
       where: {
         customer_id,
       },
 
       order: [["id", "DESC"]],
+      limit,
+      offset,
 
       include: [
         {

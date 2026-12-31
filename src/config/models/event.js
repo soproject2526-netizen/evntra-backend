@@ -19,6 +19,8 @@ module.exports = (sequelize, DataTypes) => {
     capacity: { type: DataTypes.INTEGER, defaultValue: 0 },
     start_time: { type: DataTypes.DATE },
     end_time: { type: DataTypes.DATE },
+    average_rating: { type: DataTypes.DECIMAL(3, 2), allowNull: false, defaultValue: 0 },
+    total_reviews: { type: DataTypes.INTEGER, allowNull: false, defaultValue: 0 },
     status: { type: DataTypes.ENUM('draft', 'published', 'cancelled', 'completed'), defaultValue: 'published' }
   }, {
     tableName: 'events',

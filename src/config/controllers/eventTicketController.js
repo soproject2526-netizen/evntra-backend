@@ -15,7 +15,7 @@ function parsePositiveNumber(value) {
 
 function parsePositiveInt(value) {
   const n = Number(value);
-  return Number.isInteger(n) && n > 0 ? n : null;
+  return Number.isSafeInteger(n) && n > 0 ? n : null;
 }
 
 /**
@@ -28,14 +28,15 @@ async function createEventTickets(req, res, next) {
   try {
     const { event_id, tickets } = req.body || {};
 
-    if (!event_id || !Array.isArray(tickets) || tickets.length === 0 || tickets.length > 20) {
+    const parsedEventId = parsePositiveInt(event_id);
+    if (!parsedEventId || !Array.isArray(tickets) || tickets.length === 0 || tickets.length > 20) {
       await t.rollback();
       return res.status(400).json({
         message: "event_id and tickets array are required",
       });
     }
 
-    const event = await Event.findByPk(event_id, { transaction: t });
+    const event = await Event.findByPk(parsedEventId, { transaction: t });
     if (!event) {
       await t.rollback();
       return res.status(404).json({ message: "Event not found" });
@@ -93,7 +94,10 @@ async function createEventTickets(req, res, next) {
  */
 async function getEventTickets(req, res, next) {
   try {
-    const { eventId } = req.params;
+    const eventId = parsePositiveInt(req.params.eventId);
+    if (!eventId) {
+      return res.status(400).json({ message: "Invalid eventId" });
+    }
 
     const event = await Event.findByPk(eventId);
     if (!event) {
@@ -146,7 +150,10 @@ async function getAllEventTickets(req, res, next) {
  */
 async function updateEventTicket(req, res, next) {
   try {
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ message: "Invalid ticket id" });
+    }
     const { price, quantity } = req.body || {};
 
     const ticket = await EventTicket.findByPk(id);
@@ -195,7 +202,10 @@ async function updateEventTicket(req, res, next) {
  */
 async function deleteEventTicket(req, res, next) {
   try {
-    const { id } = req.params;
+    const id = parsePositiveInt(req.params.id);
+    if (!id) {
+      return res.status(400).json({ message: "Invalid ticket id" });
+    }
 
     const ticket = await EventTicket.findByPk(id);
     if (!ticket) {
