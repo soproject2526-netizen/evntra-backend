@@ -12,6 +12,7 @@ const isProduction = process.env.NODE_ENV === 'production';
 app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.set('json escape', true);
+app.set('query parser', 'simple');
 
 // ---------- Security headers ----------
 app.use(
@@ -50,7 +51,7 @@ app.use(
       return callback(null, false);
     },
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
     credentials: false,
     maxAge: 600,
   })
@@ -89,7 +90,7 @@ function hasForbiddenKeys(value, depth = 0) {
 }
 
 app.use((req, res, next) => {
-  if (Object.values(req.query || {}).some((v) => Array.isArray(v))) {
+  if (Object.values(req.query || {}).some((v) => Array.isArray(v) || (v !== null && typeof v === 'object'))) {
     return res.status(400).json({ success: false, message: 'Invalid query parameters' });
   }
   if (hasForbiddenKeys(req.query) || hasForbiddenKeys(req.body)) {
@@ -111,7 +112,7 @@ app.use((req, res, next) => {
 app.use(
   rateLimit({
     windowMs: 60 * 1000,
-    max: 120,
+    max: Math.max(1, Number(process.env.API_RATE_LIMIT_MAX) || 120),
     standardHeaders: true,
     legacyHeaders: false,
     handler: (req, res) =>

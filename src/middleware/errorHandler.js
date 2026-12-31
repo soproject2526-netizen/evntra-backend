@@ -17,6 +17,7 @@ module.exports = (err, req, res, next) => {
   }
 
   let status = Number(err?.status) || Number(err?.statusCode) || 500;
+  if (!Number.isInteger(status) || status < 400 || status > 599) status = 500;
 
   // Log only safe error metadata server-side; never log request bodies, tokens,
   // PII or raw database error messages (which can echo duplicate values).

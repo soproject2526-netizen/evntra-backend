@@ -1,4 +1,4 @@
-const { ChatRoomMoreInfo, ChatMessage, Event } = require('../models');
+const { ChatRoomMoreInfo, Message, Event } = require('../models');
 const { Op } = require('sequelize');
 
 async function isRoomParticipant(roomId, userId) {
@@ -84,9 +84,9 @@ exports.getMessages = async (req, res) => {
       }
     }
 
-    const messages = await ChatMessage.findAll({
+    const messages = await Message.findAll({
       where: {
-        chat_room_id: roomId,
+        room_id: roomId,
         ...(cursor && { id: { [Op.lt]: cursor } }),
       },
       order: [['id', 'DESC']],

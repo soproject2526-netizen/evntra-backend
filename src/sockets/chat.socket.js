@@ -1,4 +1,4 @@
-const { ChatRoomMoreInfo, ChatMessage, User } = require('../config/models');
+const { ChatRoomMoreInfo, Message, User } = require('../config/models');
 const { Op } = require('sequelize');
 const { verifyToken } = require('../utils/jwt');
 
@@ -13,10 +13,23 @@ module.exports = (io) => {
       const decoded = verifyToken(token);
       if (!decoded || !decoded.id) return next(new Error('Unauthorized'));
 
-      const user = await User.findByPk(decoded.id, { attributes: ['id'] });
+      const user = await User.findByPk(decoded.id, {
+        attributes: ['id', 'status', 'token_version'],
+      });
       if (!user) return next(new Error('Unauthorized'));
 
-      socket.user = { id: user.id };
+      const userData = typeof user.toJSON === 'function' ? user.toJSON() : user;
+      if (userData.status === 'suspended' || userData.status === 'deleted') {
+        return next(new Error('Unauthorized'));
+      }
+      if (
+        userData.token_version !== undefined &&
+        Number(decoded.tv ?? 0) !== Number(userData.token_version)
+      ) {
+        return next(new Error('Unauthorized'));
+      }
+
+      socket.user = { id: userData.id };
       return next();
     } catch (err) {
       return next(new Error('Unauthorized'));
@@ -78,14 +91,15 @@ module.exports = (io) => {
           return socket.emit('error', 'Unauthorized');
         }
 
-        const msg = await ChatMessage.create({
-          chat_room_id: roomId,
+        const msg = await Message.create({
+          room_id: roomId,
           sender_id: userId,
           message,
         });
 
         io.to(`chat:${roomId}`).emit('new-message', {
           id: msg.id,
+          room_id: roomId,
           chat_room_id: roomId,
           sender_id: userId,
           message: msg.message,

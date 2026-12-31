@@ -30,16 +30,14 @@ function fileFilter(req, file, cb) {
   const allowedExtensions = ALLOWED_TYPES[file.fieldname];
 
   if (!allowedExtensions) {
-    return cb(new Error(`Unexpected KYC file field: ${file.fieldname}`));
+    const err = new Error(`Unexpected KYC file field: ${file.fieldname}`); err.status = 400; return cb(err, false);
   }
 
   const extension = path.extname(file.originalname || "").toLowerCase();
   const allowedForMime = allowedExtensions[file.mimetype];
 
   if (!allowedForMime || !allowedForMime.includes(extension)) {
-    return cb(
-      new Error(`Invalid file type for ${file.fieldname}.`)
-    );
+    const err = new Error(`Invalid file type for ${file.fieldname}.`); err.status = 400; return cb(err, false);
   }
 
   cb(null, true);

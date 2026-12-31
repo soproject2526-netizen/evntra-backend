@@ -5,7 +5,10 @@ const { hashPassword, comparePassword } = require('../../utils/hash');
 const { signToken } = require('../../utils/jwt');
 const nodemailer = require('nodemailer');
 const cloudinary = require('../cloudinary');
+const { validateFileBuffer } = require('../../utils/fileMagicBytes');
 const { OAuth2Client } = require('google-auth-library');
+const auditLog = require('../../utils/auditLog');
+const { verifyTotpCode } = require('../../utils/totp');
 
 // ================= HELPERS =================
 const RESET_CODE_TTL_MS = 10 * 60 * 1000;
@@ -18,7 +21,8 @@ const COMMON_PASSWORDS = new Set([
 ]);
 
 function normalizeEmail(value) {
-  return String(value || '').trim().toLowerCase();
+  if (typeof value !== 'string') return '';
+  return value.trim().toLowerCase();
 }
 
 function isValidEmail(email) {
@@ -44,8 +48,12 @@ function validatePassword(password) {
 // Hash OTP so the plaintext code is never stored in the database.
 // Truncated to 10 hex chars to fit the existing reset_code VARCHAR(10) column.
 function hashCode(email, code, purpose = 'otp') {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error('JWT_SECRET is not configured');
+  }
   return crypto
-    .createHmac('sha256', process.env.JWT_SECRET || '')
+    .createHmac('sha256', secret)
     .update(`${purpose}:${email}:${code}`)
     .digest('hex')
     .slice(0, 10);
@@ -87,8 +95,14 @@ function clearAttempts(email) {
 }
 
 function parseCityId(value) {
-  const cityId = Number(value);
-  return Number.isSafeInteger(cityId) && cityId > 0 ? cityId : null;
+  if (typeof value === 'number') {
+    return Number.isSafeInteger(value) && value > 0 ? value : null;
+  }
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const cityId = Number(value.trim());
+    return Number.isSafeInteger(cityId) && cityId > 0 ? cityId : null;
+  }
+  return null;
 }
 
 // ================= EMAIL TRANSPORTER =================
@@ -110,7 +124,14 @@ const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 // ================= GOOGLE LOGIN =================
 async function googleLogin(req, res) {
   try {
-    const { idToken } = req.body;
+    const { idToken } = req.body || {};
+
+    if (!process.env.GOOGLE_CLIENT_ID) {
+      return res.status(503).json({
+        success: false,
+        message: 'Google login is not configured',
+      });
+    }
 
     if (!idToken || typeof idToken !== 'string') {
       return res.status(400).json({
@@ -153,10 +174,18 @@ async function googleLogin(req, res) {
       });
     }
 
+    if (user.status === 'suspended' || user.status === 'deleted') {
+      return res.status(403).json({
+        success: false,
+        message: 'Account is disabled or suspended',
+      });
+    }
+
     const token = signToken({
       id: user.id,
       email: user.email,
       role: user.role,
+      tv: Number(user.token_version || 0),
     });
 
     return res.json({
@@ -235,7 +264,7 @@ async function signup(req, res, next) {
       return res.status(400).json({ success: false, message: passwordError });
     }
 
-    if (confirm_password && password !== confirm_password) {
+    if (confirm_password !== undefined && password !== confirm_password) {
       return res.status(400).json({ success: false, message: 'Passwords do not match' });
     }
 
@@ -265,6 +294,10 @@ async function signup(req, res, next) {
     let imageUrl = null;
 
     if (req.file) {
+      const magicCheck = validateFileBuffer(req.file.buffer, req.file.mimetype);
+      if (!magicCheck.valid) {
+        return res.status(400).json({ success: false, message: magicCheck.reason || 'Invalid image file' });
+      }
       const result = await new Promise((resolve, reject) => {
         cloudinary.uploader
           .upload_stream({ folder: 'profile_images' }, (error, result) => {
@@ -294,6 +327,7 @@ async function signup(req, res, next) {
       id: user.id,
       email: user.email,
       role: user.role,
+      tv: Number(user.token_version || 0),
     });
 
     return res.status(201).json({
@@ -312,7 +346,17 @@ async function signup(req, res, next) {
       token,
     });
   } catch (err) {
-    next(err);
+    if (
+      err?.name === 'SequelizeUniqueConstraintError' ||
+      err?.original?.code === 'ER_DUP_ENTRY' ||
+      err?.parent?.code === 'ER_DUP_ENTRY'
+    ) {
+      return res.status(409).json({
+        success: false,
+        message: 'Email is already registered',
+      });
+    }
+    return next(err);
   }
 }
 
@@ -371,6 +415,54 @@ async function signin(req, res, next) {
       return res.status(401).json({ success: false, message: 'Invalid credentials' });
     }
 
+    if (user.status === 'suspended' || user.status === 'deleted') {
+      return res.status(403).json({ success: false, message: 'Account is disabled or suspended' });
+    }
+
+    // Enforce Admin MFA and audit logging even on the unified /api/auth/signin route.
+    if (user.role === 'admin') {
+      if (process.env.ADMIN_MFA_REQUIRED === 'true' && !user.mfa_enabled) {
+        return res.status(403).json({
+          success: false,
+          message: 'Admin MFA enrollment is required.',
+        });
+      }
+      if (user.mfa_enabled && !user.mfa_secret) {
+        return res.status(403).json({
+          success: false,
+          message: 'Admin MFA configuration is incomplete.',
+        });
+      }
+      if (user.mfa_enabled && user.mfa_secret) {
+        const mfaCode = String(req.body?.mfa_code || '').trim();
+        if (!verifyTotpCode(user.mfa_secret, mfaCode)) {
+          auditLog({
+            actorId: user.id,
+            actorRole: 'admin',
+            action: 'ADMIN_LOGIN_MFA',
+            targetType: 'ADMIN',
+            targetId: user.id,
+            outcome: 'failure',
+            requestId: req.headers['x-request-id'],
+          });
+          return res.status(401).json({
+            success: false,
+            requires_mfa: true,
+            message: 'Valid MFA code is required.',
+          });
+        }
+      }
+      auditLog({
+        actorId: user.id,
+        actorRole: 'admin',
+        action: 'ADMIN_LOGIN',
+        targetType: 'ADMIN',
+        targetId: user.id,
+        outcome: 'success',
+        requestId: req.headers['x-request-id'],
+      });
+    }
+
     if (selectedCityId != null) {
       const selectedCity = await City.findByPk(selectedCityId);
       if (!selectedCity) {
@@ -386,7 +478,7 @@ async function signin(req, res, next) {
       }
     }
 
-    const token = signToken({ id: user.id, email: user.email, role: user.role });
+    const token = signToken({ id: user.id, email: user.email, role: user.role, tv: Number(user.token_version || 0) });
 
     res.json({
       success: true,
@@ -425,7 +517,7 @@ async function sendResetCode(req, res, next) {
     };
 
     const user = await User.findOne({ where: { email: normalizedEmail } });
-    if (!user) {
+    if (!user || user.status === 'suspended' || user.status === 'deleted') {
       return res.json(genericResponse);
     }
 
@@ -542,7 +634,13 @@ async function resetPassword(req, res, next) {
 
     const user = await User.findOne({ where: { email: normalizedEmail } });
 
-    if (!user || !user.reset_code || !user.reset_code_expiry) {
+    if (
+      !user ||
+      user.status === 'suspended' ||
+      user.status === 'deleted' ||
+      !user.reset_code ||
+      !user.reset_code_expiry
+    ) {
       return res.status(400).json({
         success: false,
         message: 'Invalid or expired reset request',
@@ -571,6 +669,7 @@ async function resetPassword(req, res, next) {
     user.password_hash = newHash;
     user.reset_code = null;
     user.reset_code_expiry = null;
+    user.token_version = Number(user.token_version || 0) + 1;
     await user.save();
 
     clearAttempts(normalizedEmail);
@@ -584,6 +683,24 @@ async function resetPassword(req, res, next) {
   }
 }
 
+// ================= LOGOUT (REVOKE TOKENS) =================
+async function logout(req, res, next) {
+  try {
+    const userId = req.user?.id;
+    if (!userId) {
+      return res.status(401).json({ success: false, message: 'Authentication required' });
+    }
+    const user = await User.findByPk(userId);
+    if (user) {
+      user.token_version = Number(user.token_version || 0) + 1;
+      await user.save();
+    }
+    return res.json({ success: true, message: 'Logged out successfully' });
+  } catch (err) {
+    return next(err);
+  }
+}
+
 module.exports = {
   signup,
   signin,
@@ -591,4 +708,5 @@ module.exports = {
   sendResetCode,
   verifyResetCode,
   resetPassword,
+  logout,
 };

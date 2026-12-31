@@ -1,21 +1,11 @@
 const multer = require("multer");
-const { CloudinaryStorage } = require("multer-storage-cloudinary");
-const crypto = require("crypto");
 const path = require("path");
-const cloudinary = require("./cloudinary");
 
 const ALLOWED_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
 const ALLOWED_EXT = new Set([".jpg", ".jpeg", ".png", ".webp"]);
 
-const storage = new CloudinaryStorage({
-  cloudinary,
-  params: (req, file) => ({
-    folder: "evntra/profile_images",
-    allowed_formats: ["jpg", "jpeg", "png", "webp"],
-    resource_type: "image",
-    public_id: `profile_${req.user?.id || "anon"}_${crypto.randomBytes(12).toString("hex")}`,
-  }),
-});
+// Buffer in memory so controllers can verify file magic bytes BEFORE uploading to Cloudinary.
+const storage = multer.memoryStorage();
 
 const fileFilter = (req, file, cb) => {
   const ext = path.extname(file.originalname || "").toLowerCase();
@@ -23,7 +13,9 @@ const fileFilter = (req, file, cb) => {
   if (ALLOWED_MIME.has(file.mimetype) && ALLOWED_EXT.has(ext)) {
     return cb(null, true);
   }
-  return cb(new Error("Only JPG, PNG and WebP images are allowed"), false);
+  const err = new Error("Only JPG, PNG and WebP images are allowed");
+  err.status = 400;
+  return cb(err, false);
 };
 
 const upload = multer({

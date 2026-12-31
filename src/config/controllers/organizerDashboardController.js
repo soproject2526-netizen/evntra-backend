@@ -433,6 +433,22 @@ exports.getEventBookings = async (req, res) => {
       });
     }
 
+    const eventRecord = await Event.findByPk(eventId, {
+      attributes: ["id", "organizer_id"],
+    });
+    if (!eventRecord) {
+      return res.status(404).json({
+        success: false,
+        message: "Event not found",
+      });
+    }
+    if (Number(eventRecord.organizer_id) !== Number(organizerId)) {
+      return res.status(403).json({
+        success: false,
+        message: "Access denied",
+      });
+    }
+
     const { page, limit, offset } = getPagination(req.query);
 
     const { count, rows } = await Order.findAndCountAll({

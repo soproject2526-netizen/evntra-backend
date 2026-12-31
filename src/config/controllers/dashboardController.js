@@ -83,18 +83,27 @@ async function getDashboard(req, res, next) {
     if (category_id) {
       // we will filter by subcategory join below (via include)
     }
-    if (q && q.trim().length > 0) {
-      // safe LIKE search fallback; also try fulltext via literal if available
-      const escaped = q.trim();
+    if (typeof q === 'string' && q.trim().length > 0) {
+      // Escape SQL LIKE wildcards and bound search length to prevent expensive scans.
+      const escaped = q.trim().slice(0, 100).replace(/[\\%_]/g, '\\$&');
       where[Op.or] = [
         { title: { [Op.like]: `%${escaped}%` } },
         { description: { [Op.like]: `%${escaped}%` } }
       ];
     }
     if (date_from || date_to) {
-      where.start_time = {};
-      if (date_from) where.start_time[Op.gte] = new Date(`${date_from} 00:00:00`);
-      if (date_to) where.start_time[Op.lte] = new Date(`${date_to} 23:59:59`);
+      const dateFilter = {};
+      if (typeof date_from === 'string' && date_from.trim()) {
+        const fromDate = new Date(`${date_from.trim()} 00:00:00`);
+        if (!Number.isNaN(fromDate.getTime())) dateFilter[Op.gte] = fromDate;
+      }
+      if (typeof date_to === 'string' && date_to.trim()) {
+        const toDate = new Date(`${date_to.trim()} 23:59:59`);
+        if (!Number.isNaN(toDate.getTime())) dateFilter[Op.lte] = toDate;
+      }
+      if (Object.getOwnPropertySymbols(dateFilter).length > 0) {
+        where.start_time = dateFilter;
+      }
     }
 
     // 4) Prepare include for media (primary) and optional subcategory join
@@ -306,7 +315,7 @@ async function getCities(req, res, next) {
 
 // GET /api/dashboard/recent-events?limit=5
 async function getRecentEvents(req, res, next) {
-  try {    const limit = Math.min(100, parseInt(req.query.limit || '10', 10) || 10);
+  try {    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit || '10', 10) || 10));
 
     const events = await Event.findAll({
       where: { status: 'published' },

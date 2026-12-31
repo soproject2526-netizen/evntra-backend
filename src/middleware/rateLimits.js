@@ -1,9 +1,14 @@
 const rateLimit = require('express-rate-limit');
 
+const RATE_LIMIT_MULTIPLIER = Math.max(
+  1,
+  Number(process.env.RATE_LIMIT_MULTIPLIER) || 1
+);
+
 function createLimiter({ windowMs, max, message }) {
   return rateLimit({
     windowMs,
-    max,
+    max: Math.max(1, Math.round(max * RATE_LIMIT_MULTIPLIER)),
     standardHeaders: true,
     legacyHeaders: false,
     handler: (req, res) =>

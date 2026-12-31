@@ -12,7 +12,7 @@ async function toggleLike(req, res, next) {
   }
 
   const userId = req.user.id;
-  const eventId = parseInt(req.params.id, 10);
+  const eventId = Number(req.params.id);
 
   if (!Number.isSafeInteger(eventId) || eventId <= 0) {
     return res.status(400).json({ success: false, message: 'Invalid event ID' });

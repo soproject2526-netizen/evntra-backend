@@ -22,11 +22,15 @@ const {
  */
 async function createSandboxPayment(req, res, next) {
   try {
+    if (process.env.NODE_ENV === "production") {
+      return res.status(403).json({ success: false, message: "Forbidden" });
+    }
+
     const {
       order_id,
       payment_method = "SANDBOX",
       payment_sub_method = null,
-    } = req.body;
+    } = req.body || {};
 
     const customer_id = req.user?.id;
 
@@ -37,16 +41,17 @@ async function createSandboxPayment(req, res, next) {
       });
     }
 
-    if (!order_id) {
+    const parsedOrderId = Number(order_id);
+    if (!Number.isSafeInteger(parsedOrderId) || parsedOrderId <= 0) {
       return res.status(400).json({
         success: false,
-        message: "order_id is required",
+        message: "Valid order_id is required",
       });
     }
 
     const order = await Order.findOne({
       where: {
-        id: order_id,
+        id: parsedOrderId,
         customer_id,
       },
 
@@ -127,15 +132,32 @@ async function createSandboxPayment(req, res, next) {
  * Order -> FAILED
  */
 async function confirmSandboxPayment(req, res, next) {
+  if (process.env.NODE_ENV === "production") {
+    return res.status(403).json({ success: false, message: "Forbidden" });
+  }
+
   const transaction = await sequelize.transaction();
 
   try {
-    const { payment_id } = req.params;
+    const payment_id = Number(req.params.payment_id);
+
+    if (!Number.isSafeInteger(payment_id) || payment_id <= 0) {
+      await transaction.rollback();
+      return res.status(400).json({ success: false, message: "Invalid payment_id" });
+    }
 
     const {
       success = true,
       transaction_id = null,
-    } = req.body;
+    } = req.body || {};
+
+    if (typeof success !== "boolean") {
+      await transaction.rollback();
+      return res.status(400).json({
+        success: false,
+        message: "success must be a boolean",
+      });
+    }
 
     const customer_id = req.user?.id;
 
@@ -226,7 +248,7 @@ async function confirmSandboxPayment(req, res, next) {
     if (
       !Number.isFinite(orderAmount) ||
       !Number.isFinite(paymentAmount) ||
-      orderAmount !== paymentAmount
+      Math.round(orderAmount * 100) !== Math.round(paymentAmount * 100)
     ) {
       await transaction.rollback();
 
@@ -236,7 +258,7 @@ async function confirmSandboxPayment(req, res, next) {
       });
     }
 
-    if (Boolean(success)) {
+    if (success === true) {
       payment.status = "SUCCESS";
 
       if (transaction_id) {

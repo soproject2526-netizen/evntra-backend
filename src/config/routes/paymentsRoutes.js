@@ -12,6 +12,7 @@ const authMiddleware = require(
   "../../middleware/authMiddleware"
 );
 const rateLimits = require("../../middleware/rateLimits");
+const { idempotency } = require("../../middleware/idempotency");
 
 
 /*
@@ -33,6 +34,7 @@ router.post(
   "/",
   authMiddleware,
   rateLimits.payment,
+  idempotency,
   paymentController.createPayment
 );
 

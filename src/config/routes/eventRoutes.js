@@ -43,12 +43,11 @@ const fileFilter = (req, file, cb) => {
     const extensionAllowed = allowedExtensions.includes(extension);
 
     if (!mimeAllowed || !extensionAllowed) {
-      return cb(
-        new Error(
-          "Unsupported media format. Please upload JPG, JPEG, PNG, WEBP, MP4, MOV or MKV."
-        ),
-        false
+      const err = new Error(
+        "Unsupported media format. Please upload JPG, JPEG, PNG, WEBP, MP4, MOV or MKV."
       );
+      err.status = 400;
+      return cb(err, false);
     }
 
     cb(null, true);
@@ -90,13 +89,6 @@ router.get(
   eventsController.listEvents
 );
 
-// PUBLIC EVENT DETAILS
-router.get(
-  "/:id",
-  authOptional,
-  getEventDetail
-);
-
 // UPLOAD EVENT MEDIA
 router.post(
   "/upload-media",
@@ -104,6 +96,13 @@ router.post(
   rateLimits.mediaUpload,
   upload.single("media"),
   eventController.uploadEventMedia
+);
+
+// PUBLIC EVENT DETAILS
+router.get(
+  "/:id",
+  authOptional,
+  getEventDetail
 );
 
 // UPDATE EVENT MEDIA
